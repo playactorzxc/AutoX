@@ -50,7 +50,8 @@ dependencies {
     // JDeferred
     api("org.jdeferred:jdeferred-android-aar:1.2.6")
     // RootShell
-    api("com.github.Stericson:RootShell:1.6")
+    // 1.6 在 JitPack 上构建失败（404），1.4 可用且包含 isRootAvailable()
+    api("com.github.Stericson:RootShell:1.4")
     // Gson
     api(libs.google.gson)
     // log4j
