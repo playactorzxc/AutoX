@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.stardust.util.IntentUtil
 import org.autojs.autojs.ui.log.LogActivityKt
 import org.autojs.autojs.ui.main.web.DocumentSourceSelectDialog
-import org.autojs.autojs.ui.main.web.EditorAppManager.Companion.loadHomeDocument
+import org.autojs.autojs.ui.main.web.EditorAppManager.loadHomeDocument
 import org.autojs.autoxjs.R
 
 //主界面日志按钮

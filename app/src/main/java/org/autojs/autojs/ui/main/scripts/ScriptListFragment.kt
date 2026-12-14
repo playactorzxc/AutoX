@@ -42,7 +42,7 @@ import org.autojs.autojs.Pref
 import org.autojs.autojs.external.fileprovider.AppFileProvider
 import org.autojs.autojs.model.explorer.ExplorerDirPage
 import org.autojs.autojs.model.explorer.Explorers
-import org.autojs.autojs.model.script.Scripts.edit
+import org.autojs.autojs.model.script.Scripts
 import org.autojs.autojs.ui.build.ProjectConfigActivity
 import org.autojs.autojs.ui.build.ProjectConfigActivity_
 import org.autojs.autojs.ui.common.ScriptOperations
@@ -50,7 +50,7 @@ import org.autojs.autojs.ui.explorer.ExplorerViewKt
 import org.autojs.autojs.ui.main.rememberExternalStoragePermissionsState
 import org.autojs.autojs.ui.main.showExternalStoragePermissionToast
 import org.autojs.autojs.ui.viewmodel.ExplorerItemList.SortConfig
-import org.autojs.autojs.ui.widget.fillMaxSize
+import org.autojs.autojs.ui.widget.ViewUtil
 import org.autojs.autoxjs.R
 
 /**
@@ -257,7 +257,7 @@ class ScriptListFragment : Fragment() {
     }
 
     fun ExplorerViewKt.setUpViews() {
-        fillMaxSize()
+        ViewUtil.fillMaxSize(this)
         sortConfig = SortConfig.from(
             PreferenceManager.getDefaultSharedPreferences(
                 requireContext()
@@ -270,7 +270,7 @@ class ScriptListFragment : Fragment() {
         setOnItemClickListener { _, item ->
             item?.let {
                 if (item.isEditable) {
-                    edit(requireContext(), item.toScriptFile());
+                    Scripts.INSTANCE.edit(requireContext(), item.toScriptFile());
                 } else {
                     IntentUtil.viewFile(get(), item.path, AppFileProvider.AUTHORITY)
                 }

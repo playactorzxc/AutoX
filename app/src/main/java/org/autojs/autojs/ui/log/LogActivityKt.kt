@@ -23,7 +23,7 @@ import com.stardust.autojs.core.console.GlobalConsole
 import org.autojs.autojs.autojs.AutoJs
 import org.autojs.autojs.ui.compose.theme.AutoXJsTheme
 import org.autojs.autojs.ui.compose.util.SetSystemUI
-import org.autojs.autojs.ui.widget.fillMaxSize
+import org.autojs.autojs.ui.widget.ViewUtil
 import org.autojs.autoxjs.R
 
 class LogActivityKt : ComponentActivity() {
@@ -74,7 +74,7 @@ class LogActivityKt : ComponentActivity() {
             modifier = Modifier.padding(it),
             factory = { context ->
                 ConsoleView(context).apply {
-                    fillMaxSize()
+                    ViewUtil.fillMaxSize(this)
 
 
                     setConsole(consoleImpl)

@@ -17,7 +17,7 @@ import com.stardust.autojs.project.Asset
 import com.stardust.autojs.project.Constant
 import com.stardust.autojs.project.ProjectConfig
 import com.stardust.pio.PFiles
-import com.stardust.toast
+import com.stardust.ToastKt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
@@ -71,6 +71,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
     var projectConfig: ProjectConfig = ProjectConfig()
     var isOldProjectConfigExist: Boolean = false
 
+
     var buildDialogText by mutableStateOf("")
     var isShowBuildDialog by mutableStateOf(false)
     var isShowBuildSuccessfullyDialog by mutableStateOf(false)
@@ -93,7 +94,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
     //编译选项
     //--abi
     var abiList by mutableStateOf(
-        Constant.Abi.abis.joinToString(", ")
+        Constant.Abi.getAbis().joinToString(", ")
     )
 
     //--so
@@ -168,13 +169,13 @@ class BuildViewModel(private val app: Application, private var source: String) :
             outputPath = File(directory!!, projectConfig.buildDir).path
             saveConfig(onCompletion = {
                 deleteOldFile(oldDirectory!!)
-                toast(app, app.getString(R.string.text_save_project_to, directory))
+                ToastKt.toast(app, app.getString(R.string.text_save_project_to, directory))
             })
         } else {
             outputPath = File(directory!!, projectConfig.buildDir).path
             saveConfig(onCompletion = {
                 deleteOldFile(directory!!)
-                toast(getApplication(), R.string.text_save_successfully)
+                ToastKt.toast(getApplication(), R.string.text_save_successfully)
             })
         }
     }
@@ -193,7 +194,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
 
     fun saveConfig(
         onCompletion: () -> Unit = {
-            toast(
+            ToastKt.toast(
                 getApplication(),
                 R.string.text_save_successfully
             )
@@ -333,26 +334,29 @@ class BuildViewModel(private val app: Application, private var source: String) :
     private fun updateAssets(oldAsset: List<Asset>): List<Asset> {
         val assetsList = oldAsset.toMutableList()
         if (isRequiredDefaultOcrModelData) {
-            assetsList.addIfNotExist(
+            org.autojs.autojs.tool.List.addIfNotExist(
+                assetsList,
                 Asset(
-                    form = Constant.Protocol.ASSETS + Constant.Assets.PADDLE_OCR,
-                    to = Constant.Assets.PADDLE_OCR
+                    Constant.Protocol.ASSETS + Constant.Assets.PADDLE_OCR,
+                    Constant.Assets.PADDLE_OCR
                 )
             )
         }
         if (isRequiredMlKitOCR) {
-            assetsList.addIfNotExist(
+            org.autojs.autojs.tool.List.addIfNotExist(
+                assetsList,
                 Asset(
-                    form = Constant.Protocol.ASSETS + Constant.Assets.GOOGLE_ML_KIT_OCR,
-                    to = Constant.Assets.GOOGLE_ML_KIT_OCR
+                    Constant.Protocol.ASSETS + Constant.Assets.GOOGLE_ML_KIT_OCR,
+                    Constant.Assets.GOOGLE_ML_KIT_OCR
                 )
             )
         }
         if (!isSingleFile) {
-            assetsList.addIfNotExist(
+            org.autojs.autojs.tool.List.addIfNotExist(
+                assetsList,
                 Asset(
-                    form = directory!!,
-                    to = Constant.Assets.PROJECT
+                    directory!!,
+                    Constant.Assets.PROJECT
                 )
             )
         }
@@ -368,12 +372,12 @@ class BuildViewModel(private val app: Application, private var source: String) :
 
     private fun updateLibs(libs: MutableList<String>) {
         libs.clear()
-        if (isRequiredOpenCv) libs.addAll(Constant.Libraries.OPEN_CV)
-        if (isRequiredPaddleOCR) libs.addAll(Constant.Libraries.PADDLE_OCR)
-        if (isRequiredMlKitOCR) libs.addAll(Constant.Libraries.GOOGLE_ML_KIT_OCR)
-        if (isRequiredTesseractOCR) libs.addAll(Constant.Libraries.TESSERACT_OCR)
-        if (isRequired7Zip) libs.addAll(Constant.Libraries.P7ZIP)
-        if (isRequiredTerminalEmulator) libs.addAll(Constant.Libraries.TERMINAL_EMULATOR)
+        if (isRequiredOpenCv) libs.addAll(Constant.Libraries.getOPEN_CV())
+        if (isRequiredPaddleOCR) libs.addAll(Constant.Libraries.getPADDLE_OCR())
+        if (isRequiredMlKitOCR) libs.addAll(Constant.Libraries.getGOOGLE_ML_KIT_OCR())
+        if (isRequiredTesseractOCR) libs.addAll(Constant.Libraries.getTESSERACT_OCR())
+        if (isRequired7Zip) libs.addAll(Constant.Libraries.getP7ZIP())
+        if (isRequiredTerminalEmulator) libs.addAll(Constant.Libraries.getTERMINAL_EMULATOR())
     }
 
     private fun updatePermissions(): List<String> {
@@ -392,24 +396,24 @@ class BuildViewModel(private val app: Application, private var source: String) :
     }
 
     private fun getUri(uriString: String): Uri {
-        return parseUriOrNull(uriString) ?: File(directory, uriString).toUri()
+        return org.autojs.autojs.tool.UriTool.parseUriOrNull(uriString) ?: File(directory, uriString).toUri()
     }
 
     private fun setAbis(projectConfig: ProjectConfig) {
-        abiList = if (Constant.Abi.abis.any { projectConfig.abis.contains(it) }) {
+        abiList = if (Constant.Abi.getAbis().any { projectConfig.abis.contains(it) }) {
             projectConfig.abis.joinToString(", ")
-        } else Constant.Abi.abis.joinToString(", ")
+        } else Constant.Abi.getAbis().joinToString(", ")
     }
 
     private fun setAssetsAndLibs(projectConfig: ProjectConfig) {
         var isRequiredMlKitOCRLibs = false
         var isRequiredMlKitOCRModels = false
         projectConfig.libs.let {
-            isRequiredMlKitOCRLibs = it.containsAll(Constant.Libraries.GOOGLE_ML_KIT_OCR)
-            isRequiredPaddleOCR = it.containsAll(Constant.Libraries.PADDLE_OCR)
-            isRequiredTesseractOCR = it.containsAll(Constant.Libraries.TESSERACT_OCR)
-            isRequired7Zip = it.containsAll(Constant.Libraries.P7ZIP)
-            isRequiredOpenCv = it.containsAll(Constant.Libraries.OPEN_CV)
+            isRequiredMlKitOCRLibs = it.containsAll(Constant.Libraries.getGOOGLE_ML_KIT_OCR())
+            isRequiredPaddleOCR = it.containsAll(Constant.Libraries.getPADDLE_OCR())
+            isRequiredTesseractOCR = it.containsAll(Constant.Libraries.getTESSERACT_OCR())
+            isRequired7Zip = it.containsAll(Constant.Libraries.getP7ZIP())
+            isRequiredOpenCv = it.containsAll(Constant.Libraries.getOPEN_CV())
         }
         projectConfig.assets.forEach {
             if (it.form == "${Constant.Protocol.ASSETS}${Constant.Assets.GOOGLE_ML_KIT_OCR}") {
@@ -460,7 +464,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
         val path = getIconPath(iconName)
         val file = File(directory!!, path)
         if (file.toUri().toString() != uri.toString()) {
-            return saveIcon(app, uri, file)
+            return org.autojs.autojs.tool.BitmapTool.saveIcon(app, uri, file)
         }
         return file
     }
@@ -486,7 +490,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
         if (!checkPackageNameValid(packageName)) {
             packageName = app.getString(
                 R.string.format_default_package_name,
-                getRandomString(6)
+                org.autojs.autojs.tool.Random.getRandomString(6)
             )
         }
         viewModelScope.launch {
@@ -583,7 +587,7 @@ class BuildViewModel(private val app: Application, private var source: String) :
         outApk: File,
         config: ProjectConfig
     ): SharedFlow<Int>? {
-        val templateApk = ApkBuilderPluginHelper.openTemplateApk(app) ?: kotlin.run {
+        val templateApk = ApkBuilderPluginHelper.INSTANCE.openTemplateApk(app) ?: kotlin.run {
             GlobalAppContext.toast(R.string.text_template_apk_not_found)
             return null
         }

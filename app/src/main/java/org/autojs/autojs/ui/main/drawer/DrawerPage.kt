@@ -34,13 +34,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.preference.PreferenceManager
 import coil.compose.rememberAsyncImagePainter
 import com.stardust.app.GlobalAppContext
-import com.stardust.app.isOpPermissionGranted
+import com.stardust.app.AppOpsKt
 import com.stardust.app.permission.DrawOverlaysPermission
-import com.stardust.app.permission.DrawOverlaysPermission.launchCanDrawOverlaysSettings
 import com.stardust.app.permission.PermissionsSettingsUtil
 import com.stardust.enhancedfloaty.FloatyService
 import com.stardust.notification.NotificationListenerService
-import com.stardust.toast
+import com.stardust.ToastKt
 import com.stardust.util.IntentUtil
 import com.stardust.view.accessibility.AccessibilityService
 import io.github.g00fy2.quickie.QRResult
@@ -134,7 +133,7 @@ fun DrawerPage() {
 @Composable
 private fun AppDetailsSettings(context: Context) {
     TextButton(onClick = {
-        context.startActivity(PermissionsSettingsUtil.getAppDetailSettingIntent(context.packageName))
+        context.startActivity(PermissionsSettingsUtil.INSTANCE.getAppDetailSettingIntent(context.packageName))
     }) {
         Text(text = stringResource(R.string.text_app_detail_settings))
     }
@@ -315,7 +314,7 @@ fun exitCompletely(context: Context) {
 fun USBDebugSwitch() {
     val context = LocalContext.current
     var enable by remember {
-        mutableStateOf(DevPlugin.isUSBDebugServiceActive)
+        mutableStateOf(DevPlugin.INSTANCE.isUSBDebugServiceActive())
     }
     val scope = rememberCoroutineScope()
     SwitchItem(
@@ -331,7 +330,7 @@ fun USBDebugSwitch() {
             if (it) {
                 scope.launch {
                     try {
-                        DevPlugin.startUSBDebug()
+                        DevPlugin.INSTANCE.startUSBDebug()
                         enable = true
                     } catch (e: Exception) {
                         enable = false
@@ -348,7 +347,7 @@ fun USBDebugSwitch() {
                 }
             } else {
                 scope.launch {
-                    DevPlugin.stopUSBDebug()
+                    DevPlugin.INSTANCE.stopUSBDebug()
                     enable = false
                 }
             }
@@ -360,7 +359,7 @@ fun USBDebugSwitch() {
 private fun ConnectComputerSwitch() {
     val context = LocalContext.current
     var enable by remember {
-        mutableStateOf(DevPlugin.isActive)
+        mutableStateOf(DevPlugin.INSTANCE.isActive())
     }
     var showDialog by remember {
         mutableStateOf(false)
@@ -389,7 +388,7 @@ private fun ConnectComputerSwitch() {
             }
         })
     LaunchedEffect(key1 = Unit, block = {
-        DevPlugin.connectState.collect {
+        DevPlugin.INSTANCE.connectState.collect {
             withContext(Dispatchers.Main) {
                 when (it.state) {
                     DevPlugin.State.CONNECTED -> enable = true
@@ -418,7 +417,7 @@ private fun ConnectComputerSwitch() {
             if (it) {
                 showDialog = true
             } else {
-                scope.launch { DevPlugin.close() }
+                scope.launch { DevPlugin.INSTANCE.close() }
             }
         }
     )
@@ -489,7 +488,7 @@ private fun ConnectComputerDialog(
 private fun connectServer(
     url: String,
 ) {
-    GlobalScope.launch { DevPlugin.connect(url) }
+    GlobalScope.launch(Dispatchers.IO) { DevPlugin.INSTANCE.connect(url) }
 }
 
 private fun getUrl(host: String): String {
@@ -567,7 +566,7 @@ private fun FloatingWindowSwitch() {
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = {
-            if (DrawOverlaysPermission.isCanDrawOverlays(context)) FloatyWindowManger.showCircularMenu()
+            if (DrawOverlaysPermission.INSTANCE.isCanDrawOverlays(context)) FloatyWindowManger.showCircularMenu()
             isFloatingWindowShowing = FloatyWindowManger.isCircularMenuShowing()
         }
     )
@@ -584,8 +583,8 @@ private fun FloatingWindowSwitch() {
             if (isFloatingWindowShowing) {
                 FloatyWindowManger.hideCircularMenu()
             } else {
-                if (DrawOverlaysPermission.isCanDrawOverlays(context)) FloatyWindowManger.showCircularMenu()
-                else launcher.launchCanDrawOverlaysSettings(context.packageName)
+                if (DrawOverlaysPermission.INSTANCE.isCanDrawOverlays(context)) FloatyWindowManger.showCircularMenu()
+                else DrawOverlaysPermission.INSTANCE.launchCanDrawOverlaysSettings(launcher, context.packageName)
             }
             isFloatingWindowShowing = FloatyWindowManger.isCircularMenuShowing()
             Pref.setFloatingMenuShown(isFloatingWindowShowing)
@@ -597,7 +596,7 @@ private fun FloatingWindowSwitch() {
 private fun UsageStatsPermissionSwitch() {
     val context = LocalContext.current
     var enabled by remember {
-        mutableStateOf(context.isOpPermissionGranted(AppOpsManager.OPSTR_GET_USAGE_STATS))
+        mutableStateOf(AppOpsKt.isOpPermissionGranted(context, AppOpsManager.OPSTR_GET_USAGE_STATS))
     }
     var showDialog by remember {
         mutableStateOf(false)
@@ -605,7 +604,7 @@ private fun UsageStatsPermissionSwitch() {
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = {
-            enabled = context.isOpPermissionGranted(AppOpsManager.OPSTR_GET_USAGE_STATS)
+            enabled = AppOpsKt.isOpPermissionGranted(context, AppOpsManager.OPSTR_GET_USAGE_STATS)
         }
     )
     SwitchItem(
@@ -710,7 +709,7 @@ private fun NotificationUsageRightSwitch() {
     )
 }
 
-private fun notificationListenerEnable(): Boolean = NotificationListenerService.instance != null
+private fun notificationListenerEnable(): Boolean = NotificationListenerService.getInstance() != null
 
 
 @Composable
@@ -818,7 +817,7 @@ private fun AccessibilityServiceSwitch() {
                 Text(
                     text = stringResource(
                         R.string.explain_accessibility_permission2,
-                        GlobalAppContext.appName
+                        GlobalAppContext.getAppName()
                     )
                 )
             },
@@ -886,7 +885,7 @@ fun TimedTaskSchedulerDialog(
         onConfirmClick = {
             onDismissRequest()
             Pref.setTaskManager(selected)
-            toast(context, R.string.text_set_successfully)
+            ToastKt.toast(context, R.string.text_set_successfully)
         },
         title = { Text(text = stringResource(id = R.string.text_switch_timed_task_scheduler)) },
         text = {

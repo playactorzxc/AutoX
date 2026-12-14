@@ -16,8 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.autojs.autojs.Pref
 import org.autojs.autojs.network.VersionService2
+import org.autojs.autojs.network.entity.GithubRelease
 import org.autojs.autojs.network.entity.GithubReleaseInfo
-import org.autojs.autojs.network.entity.isLatestVersion
 import org.autojs.autoxjs.R
 import java.io.File
 
@@ -31,16 +31,21 @@ class DrawerViewModel(private val context: Application) : AndroidViewModel(conte
         showToast(context.getString(R.string.text_checking_for_updates))
         viewModelScope.launch {
             try {
-                var releaseInfo = VersionService2.gitUpdateCheckApi.getGithubLastReleaseInfo()
+                val lastReleaseResponse =
+                    VersionService2.INSTANCE.getGitUpdateCheckApi().getGithubLastReleaseInfo().execute()
+                var releaseInfo: GithubReleaseInfo? =
+                    if (lastReleaseResponse.isSuccessful) lastReleaseResponse.body() else null
 
-                var isLatestVersion = releaseInfo.isLatestVersion()
+                var isLatestVersion: Boolean? = releaseInfo?.let { GithubRelease.isLatestVersion(it) }
                 if (isLatestVersion == null) {
                     //Get release list
-                    VersionService2.gitUpdateCheckApi.getGithubReleaseInfoList()
-                        .firstOrNull { it.targetCommitish == "dev-test" && !it.prerelease }?.let {
-                            releaseInfo = it
-                            isLatestVersion = releaseInfo.isLatestVersion()
-                        }
+                    val releaseListResponse =
+                        VersionService2.INSTANCE.getGitUpdateCheckApi().getGithubReleaseInfoList().execute()
+                    val releaseList = if (releaseListResponse.isSuccessful) releaseListResponse.body() else null
+                    releaseList?.firstOrNull { it.targetCommitish == "dev-test" && !it.prerelease }?.let {
+                        releaseInfo = it
+                        isLatestVersion = GithubRelease.isLatestVersion(it)
+                    }
                 }
                 if (isLatestVersion == null) {
                     //Can't find information

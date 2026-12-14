@@ -81,7 +81,7 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.accompanist.systemuicontroller.rememberSystemUiController
 import com.stardust.app.permission.DrawOverlaysPermission
-import com.stardust.toast
+import com.stardust.ToastKt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.autojs.autojs.Pref
@@ -102,7 +102,7 @@ import org.autojs.autojs.ui.main.drawer.DrawerPage
 import org.autojs.autojs.ui.main.scripts.ScriptListFragment
 import org.autojs.autojs.ui.main.task.TaskManagerFragmentKt
 import org.autojs.autojs.ui.main.web.EditorAppManager
-import org.autojs.autojs.ui.widget.fillMaxSize
+import org.autojs.autojs.ui.widget.ViewUtil
 import org.autojs.autoxjs.R
 
 data class BottomNavigationItem(val icon: Int, val label: String)
@@ -132,7 +132,7 @@ class MainActivity : FragmentActivity() {
         else ForegroundService.stop(this)
 
         if (Pref.isFloatingMenuShown() && !FloatyWindowManger.isCircularMenuShowing()) {
-            if (DrawOverlaysPermission.isCanDrawOverlays(this)) FloatyWindowManger.showCircularMenu()
+            if (DrawOverlaysPermission.INSTANCE.isCanDrawOverlays(this)) FloatyWindowManger.showCircularMenu()
             else Pref.setFloatingMenuShown(false)
         }
         setContent {
@@ -178,7 +178,7 @@ class MainActivity : FragmentActivity() {
                     if (Environment.isExternalStorageManager()) {
                         scriptListFragment.explorerView.onRefresh()
                     } else {
-                        toast(this@MainActivity, R.string.text_no_file_rw_permission)
+                        ToastKt.toast(this@MainActivity, R.string.text_no_file_rw_permission)
                     }
                 }
             }
@@ -252,7 +252,7 @@ class MainActivity : FragmentActivity() {
             localIntent.putExtra("com.android.settings.ApplicationPkgName", packageName)
         } catch (e: Exception) {
             e.printStackTrace()
-            toast(this, "跳转失败请手动为应用打开通知权限")
+            ToastKt.toast(this, "跳转失败请手动为应用打开通知权限")
         }
     }
 
@@ -271,7 +271,7 @@ class MainActivity : FragmentActivity() {
             .setNegativeButton(
                 R.string.cancel
             ) { _, _ ->
-                toast(
+                ToastKt.toast(
                     this@MainActivity,
                     R.string.text_no_file_rw_permission
                 )
@@ -379,7 +379,7 @@ fun MainPage(
             modifier = Modifier.padding(it),
             factory = {
                 viewPager.apply {
-                    fillMaxSize()
+                    ViewUtil.fillMaxSize(viewPager)
                     adapter = ViewPager2Adapter(
                         activity,
                         scriptListFragment,

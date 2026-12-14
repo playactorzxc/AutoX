@@ -173,7 +173,7 @@ private fun SignManagePage(
                         Text(text = item.path ?: "")
                         Text(text = item.alias ?: "", color = Color.Gray)
                     }
-                    val isVerified by item::isVerified
+                    val isVerified = item.isVerified
                     Text(
                         text = if (isVerified) "已验证" else "未验证",
                         color = if (isVerified) Color.Green else Color.Red
@@ -186,7 +186,7 @@ private fun SignManagePage(
                         onDismissRequest = { isShowDialog = false },
                         onConfirm = {
                             item.path?.let {
-                                ApkSigner.deleteKeyStore(it)
+                                ApkSigner.INSTANCE.deleteKeyStore(it)
                                 model.keyStoreList.removeAt(index)
                             }
                         }

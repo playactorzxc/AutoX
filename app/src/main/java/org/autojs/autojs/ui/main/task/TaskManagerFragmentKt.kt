@@ -14,18 +14,18 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.Fragment
 import org.autojs.autojs.theme.widget.ThemeColorSwipeRefreshLayout
-import org.autojs.autojs.ui.widget.fillMaxSize
+import org.autojs.autojs.ui.widget.ViewUtil
 
 class TaskManagerFragmentKt : Fragment() {
 
     private val taskListRecyclerView: TaskListRecyclerView by lazy {
         TaskListRecyclerView(
             requireContext()
-        ).apply { fillMaxSize() }
+        ).apply { ViewUtil.fillMaxSize(this) }
     }
     private val swipeRefreshLayout by lazy {
         ThemeColorSwipeRefreshLayout(requireContext()).apply {
-            fillMaxSize()
+            ViewUtil.fillMaxSize(this)
             addView(taskListRecyclerView)
         }
     }
