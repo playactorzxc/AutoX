@@ -23,7 +23,7 @@ const CRASH = ROOT + '/shots/crash.log'
  * 启动日志第一行会打出来，用来确认设备上跑的到底是哪一版 ——
  * adb push 只换文件，正在跑的实例用的是内存里的旧代码，必须重新点运行才会加载新的。
  */
-const BUILD = 2026121511
+const BUILD = 2026121514
 
 /** 出问题要留下痕迹：加载期的错误没人接，只能自己写文件 */
 function recordCrash(tag, e) {
@@ -154,8 +154,11 @@ function ensureGame() {
 function isPanelTint(c) {
   // 这条是关键：面板底色 g-r 只有 8~12，而天空的 g-r 有 40 左右，靠它把天空挡在外面
   if ((c.g - c.r) > 22) return false
-  // 正常态：淡紫 (199,211,248)
-  if (c.r >= 165 && c.g >= 180 && c.b >= 205 && (c.b - c.r) >= 25) return true
+  // 正常态：淡紫 (196,211,252)。下限放宽到 r>=150/g>=165/b>=200：
+  // 2026-12-15 15:35 实测被「推送设置」子窗口盖住时，探针会暗一档 (162,179,227)（r=162），
+  // 旧阈值 r>=165 把子窗口读成「已关闭」。62 张全屏帧复算：放宽后只有面板/子窗口帧命中，
+  // 世界/战斗/任务画面全部仍是 closed（最接近的反例 (163,153,176) 差在 g<165、b<200）。
+  if (c.r >= 150 && c.g >= 165 && c.b >= 200 && (c.b - c.r) >= 25) return true
   // 面板开着但被对话/提示整体压暗：实测 (105,113,134)，再暗一点也有 (84,107,180)
   if (c.r >= 70 && c.r <= 148 && c.g >= 80 && c.g <= 158 &&
       c.b >= 110 && c.b <= 185 && (c.b - c.r) >= 14) return true
@@ -163,26 +166,40 @@ function isPanelTint(c) {
 }
 
 /**
- * 每日活动弹窗开着？
+ * 每日活动界面当前状态（三态）：'closed' / 'open' / 'sub'。
  *
  * 踩过的坑：
  *   1) 只探标题栏一个点，接完任务的提示条正好盖住 → 读成「已关闭」→ 关弹窗被整步跳过；
  *   2) 改成两个点之后，又遇到「面板开着但整体被压暗」(105,113,134) 被当成关着；
  *   3) 标题栏兜底判定 (b>=175 && b-r>=12) 在面板【关着】时也会成立：
  *      世界画面上方那块 UI 实测 (178,244,222)，b=222、b-r=44，照样过判据。
- *      于是一启动就报「弹窗开着」，后面点页签、点参加全打在世界画面上，白耗一轮。
+ *      于是一启动就报「弹窗开着」，后面点页签、点参加全打在世界画面上，白耗一轮；
+ *   4) 2026-12-15 15:26：「推送设置」子窗口叠在面板上时，两点变成两种淡紫
+ *      (195,211,252)/(169,187,237)，旧判据「必须同色」读成「已关闭」→ 后面点击全打偏。
  * 现在只认页签条两个点：开着实测 (171,182,227)/(84,107,180)，关着是 (51,29,24)/(74,63,46)，
- * 分得很开，不需要兜底。宁可把「开着」判成「关着」（最多重开一次面板），
- * 也不能把「关着」判成「开着」（后面所有点击全废）。
+ * 分得很开，不需要兜底。两点都 tint 但颜色不一致 = 'sub'（面板上叠着子窗口）。
  */
-function isActivityOpen(force) {
+function activityUiState(force) {
   const pts = config.probes.activityOpen
   // 两个点必须取同一帧：各截一张会一个读到开、一个读到关，判据自相矛盾
   const cs = eye.rgbSample(pts, force)
   const a = cs[0]
   const b = cs[1]
-  if (!isPanelTint(a) || !isPanelTint(b)) return false
-  return Math.abs(a.r - b.r) <= 14 && Math.abs(a.g - b.g) <= 14 && Math.abs(a.b - b.b) <= 14
+  if (!isPanelTint(a) || !isPanelTint(b)) return 'closed'
+  if (Math.abs(a.r - b.r) <= 14 && Math.abs(a.g - b.g) <= 14 && Math.abs(a.b - b.b) <= 14) return 'open'
+  // 2026-12-15 15:26 实测：「推送设置」子窗口叠在每日活动面板上时，两个探针点变成
+  // (195,211,252)/(169,187,237) —— 都还是淡紫底、但差 >14。旧判据只认「两点同色」
+  // 会把它误判成「已关闭」，于是后面点任务栏红字全打在子窗口上，人一直卡着。
+  return 'sub'
+}
+
+/**
+ * 每日活动界面开着没？三态见 activityUiState：
+ *   'open' / 'sub' 都算「没关干净」，'closed' 才算关着。
+ * 宁可把 sub 当开着去关一次，也不能误判成关着（后面所有点击都会打偏）。
+ */
+function isActivityOpen(force) {
+  return activityUiState(force) !== 'closed'
 }
 
 /** NPC 对话弹着？能扫到「给我些任务」那条青色按钮带（且位置在预期带内）就算弹着 */
@@ -199,8 +216,8 @@ function isTaskDialogUp(force) {
 
 /**
  * 正在战斗中？看顶部中间的「第 N 回合」回合牌（判据见 config.battleProbe）。
- * 战斗时右侧任务栏会被整个藏起来，textSpanRel 读到 0，不拦就会把「任务栏被藏」
- * 误判成「任务栏已空，打完了」，然后下一轮在寻路/战斗途中乱点「活动」。
+ * 战斗时右侧任务栏会被整个藏起来，旧判据读到 0 就把「任务栏被藏」当成
+ * 「任务栏已空，打完了」，然后下一轮在寻路/战斗途中乱点「活动」。
  */
 function isInBattle(force) {
   const bp = config.battleProbe
@@ -279,6 +296,13 @@ function openActivity() {
 /* ---------------- 第 2 步：帮派任务 → 玄武堂 参加 ---------------- */
 
 function pickXuanwu() {
+  // 子窗口（实测是「推送设置」）叠在每日活动面板上时，它盖住页签条、探针还会变 'sub'，
+  // 不先收掉的话后面点页签/参加全打在子窗口上。先关（顺带把面板一起关掉），
+  // 下面那段 isActivityOpen 检查自然会重新打开面板。
+  if (activityUiState(true) === 'sub') {
+    Log.w('每日活动面板上还叠着子窗口（推送设置），先关掉')
+    if (!closeActivity()) return false
+  }
   // 点页签/参加之前必须确认弹窗真的还开着：否则这两个点会落到世界画面里，
   // 轻则白点，重则点开别的面板把后面的点击全挡住（17:48~17:50 那三轮就是这么废的）。
   if (!isActivityOpen(true)) {
@@ -420,31 +444,47 @@ function closeActivity() {
   // 这一步最容易漏：弹窗不关，后面点红字全被它吃掉。
   // 接完任务的提示条会盖住面板顶部，先等它收起再判断，否则会误判成「已关闭」直接跳过。
   sleep(config.delays.uiSettle)
-  if (closedForSure()) {
+  var st = activityUiState(true)
+  if (st === 'closed' && closedForSure()) {
     Log.i('每日活动弹窗已关闭' + probeText())
     return true
   }
   const p = config.points.activityCloseX
   const bx = Math.round(p[0] * eye.sx())
   const by = Math.round(p[1] * eye.sy())
-  const dx = Math.round(28 * eye.sx())
-  // 上层弹窗会盖住活动面板的 ✕，怎么点都关不掉。
-  // 实测「帮派响应」弹窗的 ✕ 在 px(2014,141)，比活动面板的 ✕ 左 157、下 36（实机像素）。
-  // 18:31~18:33 连续三轮「弹窗关不掉（探针 195,209,252）」就是因为它挡在上面：
-  // 探针一直是面板色，说明活动面板根本没收到那几次点击。
-  const topX = bx - Math.round(111 * eye.sx())
-  const topY = by + Math.round(25 * eye.sy())
-  // 交替点：先试活动面板的 ✕，不行就先把上层弹窗关掉，再回来关面板
-  const spots = [[bx, by], [topX, topY], [bx, by], [topX, topY], [bx - dx, by], [bx + dx, by]]
-  for (let i = 0; i < spots.length; i++) {
-    hand.tap(spots[i][0], spots[i][1], '关每日活动弹窗(' + (i + 1) + ')')
-    sleep(config.delays.uiSettle)
-    if (closedForSure()) {
-      Log.i('每日活动弹窗已关闭' + probeText())
-      return true
+  const ps = config.points.pushSettingsClose
+  const px = Math.round(ps[0] * eye.sx())
+  const py = Math.round(ps[1] * eye.sy())
+  // 【历史踩坑】旧版在 px(2014,140) 有个「上层弹窗 ✕」的备用落点（bx-111~、by+25~），
+  // 那个点正好落在每日活动面板标题栏的齿轮图标上 → 2026-12-15 14:38 / 15:26 两次
+  // 每点一次就把「推送设置」子窗口点开盖在面板上。所以这里只剩两个落点：
+  //   1) 每日活动面板自己的 ✕ 字形中心 px(2207,112)（旧 (1532,74) 压在盾牌左缘常点不中）；
+  //   2) 检测到 'sub'（面板上叠着子窗口）时，点子窗口自己的 ✕ px(2140,137)。
+  // 宁可按坐标表多点几次，也不再盲点一个「看起来像上层 ✕」的坐标。
+  for (let i = 1; i <= 6; i++) {
+    st = activityUiState(true)
+    if (st === 'closed') {
+      if (closedForSure()) {
+        Log.i('每日活动弹窗已关闭' + probeText())
+        return true
+      }
+      // 两次采样之间又翻回开着（淡出动画等），按最新状态继续处理
+      st = activityUiState(true)
     }
+    if (st === 'sub' && (i % 2) === 1) {
+      hand.tap(px, py, '关推送设置子窗口(' + i + ')')
+    } else {
+      hand.tap(bx, by, '关每日活动弹窗(' + i + ')')
+    }
+    sleep(config.delays.uiSettle)
+  }
+  st = activityUiState(true)
+  if (st === 'closed' && closedForSure()) {
+    Log.i('每日活动弹窗已关闭' + probeText())
+    return true
   }
   Log.e('每日活动弹窗关不掉' + probeText())
+  saveShot('close-fail')
   return false
 }
 
@@ -467,10 +507,16 @@ function probeText() {
 /* ---------------- 第 6 步：点任务栏红字自动寻路 ---------------- */
 
 function pathToTarget() {
+  // 点之前先确认任务栏上挂着的是任务、不是「打开活动看看吧」提示行：
+  // 任务栏位置 (2343,469) 打完了正落在提示行上，点下去会把每日活动面板点开
+  // （2026-12-15 15:05:49 那轮就是这么把面板重新点开、还顺带把「打完」判早了的）。
+  // 提示行在时不点，抛出去让 loop 记一次失败并 recover 收面板。
+  if (questDone()) throw new Error('任务栏只有「打开活动看看吧」提示行，没有可点的任务红字')
   hand.tapPoint('questLine', '任务栏红字(自动寻路)')
-  // 这一下之后客户端就开始自动寻路了，接下来 walkQuiet 毫秒内点任何地方
+  // 这一下之后客户端就开始自动寻路了，接下来 walkQuietQuest 毫秒内点任何地方
   // （包括看起来空白的场景地面）都会让角色停下、寻路作废。
-  hand.lockout(config.delays.walkQuiet)
+  // 用户口径（2026-12-15）：任务栏红字触发的寻路不干涉时间 = 30s（点「参加」那档仍是 15s）。
+  hand.lockout(Math.max(config.delays.walkQuietQuest, 30000))
   sleep(2500)
 }
 
@@ -562,22 +608,17 @@ function runRound() {
 /**
  * 这一轮真的打完了？
  *
- * 判据是「任务栏里文字覆盖的纵向跨度」—— 不依赖颜色、也不锚定具体行，
- * 因为任务栏有两种布局，都必须覆盖：
- *   a) 用了摄妖香：顶部有「剩余X分钟」框，任务名是彩色（绿「守护兽训练」）
- *   b) 没用摄妖香：没有那个框，直接是灰白任务描述，整块还会上移
- * 「剩余X分钟」是摄妖香的时间，不是每次都有，所以绝不能把判据压在那一行上。
- *
- * 阈值必须【按这一帧的底色动态算】：任务栏底色是 (86,87,73)，亮度和 246，
- * 用固定阈值 180 会把整块面板当成文字，跨度恒等于区域高度，「打完」永远判不出来
- * （2026-12-14 19:01 实测，点完丰碑任务栏已空还判「有任务」，白等 90s 后补点了一次）。
- * 详见 lib/eye.js 的 textSpanRel。
- *
- * 实测：有任务（两种布局）跨度 160~276px，打完后只剩一行提示 24px。
+ * 唯一确证 = 任务栏出现「打开活动看看吧」提示行（lib/eye.js: hintRow 的黄字「活动」判据）。
+ * 旧判据「文字纵向跨度」(textSpanRel) 2026-12-15 两个方向都翻车，已停用：
+ *   - 有任务（采药探险 nq3/nq4）文字行稀疏，只量到 78px < 100 → 误判「没任务」，
+ *     每轮接完任务都报「任务栏里没有任务，这次没接上」，循环空转三连败；
+ *   - 只剩提示行的打完帧（m1/cur10/after_finish）半透明面板透出场景亮点 → 量到 144px
+ *     > 100 → 误判「还有任务」。
+ * 判据细节与 16 帧复算数据见 config.hintArea 注释。
+ * 被活动面板/战斗遮住、读不到任何字时 hintRow 返回 hit=false（不瞎判打完，宁可等）。
  */
 function questDone() {
-  return eye.textSpanRel(config.questArea, 4,
-    config.questRowMin, config.questTextMargin) < config.questSpanMin
+  return eye.hintRow().hit
 }
 
 /**
@@ -590,17 +631,11 @@ function hasQuest() {
 }
 
 /**
- * 等自动战斗结束。
- *
- * 不再死等 48s：打完的可靠信号是任务栏那条任务消失（彩字 → 白色「打开活动看看吧」）。
- * 之前固定等满 48s，任务 30 秒就打完了也照等，白耗时间且容易在等的时候乱判状态。
- * 只有连续两次都判成「没任务」才收工，防止任务栏刷新瞬间误判。
- */
-/**
  * 等自动战斗结束，返回「是否真的打完了」。
  *
- * 不再死等 48s：打完的可靠信号是任务栏那条任务消失（彩字 → 亮白「打开活动看看吧」）。
- * 只有连续两次都判成「打完了」才收工，防止任务栏刷新瞬间误判。
+ * 不再死等固定时长：打完的可靠信号是任务栏出现「打开活动看看吧」提示行
+ * （questDone → eye.hintRow 的黄字判据）。只有连续两次都判成「打完了」才收工，
+ * 防止任务栏刷新瞬间误判。
  * 返回值很重要：超时说明这轮没做完，调用方不能拿它当成功。
  */
 function waitBattle() {
@@ -608,11 +643,12 @@ function waitBattle() {
   let quiet = 0
   let finished = false
   let battleLogged = false
-  var sp, wbar, inB
+  var hr, inB
   while (Date.now() < end && running) {
     sleep(3000)
-    // 战斗画面会把任务栏整个藏起来（textSpanRel 读到 0），必须先挡掉，
-    // 否则会把「正在打第 1 回合」误判成「任务栏已空」→ 寻路途中就点活动开下一轮。
+    // 战斗画面会把任务栏整个藏起来（读不到提示行），必须先挡掉，
+    // 否则旧判据在战斗第 1 回合就判过「任务栏已空」→ 寻路途中就点活动开下一轮。
+    // 新判据（提示行）在藏起来时本来就返回 false，这里再挡一层更稳。
     inB = isInBattle()
     if (inB) {
       quiet = 0
@@ -628,12 +664,11 @@ function waitBattle() {
     }
     quiet++
     if (quiet >= 2) {
-      // 把当时的两个判据数一起写进日志 + 留一张图：
+      // 把当时的判据数一起写进日志 + 留一张图：
       // 2026-12-15 14:00 出现过点完红字才 15s 就判「任务栏已空」，事后无从核对，
       // 以后靠 round-done 截图和这里的数字就能看出是真打完还是任务栏被遮/被压。
-      sp = eye.textSpanRel(config.questArea, 4, config.questRowMin, config.questTextMargin)
-      try { wbar = eye.whiteInk(config.questBar) } catch (e0) { wbar = -1 }
-      Log.i('任务栏已空（文字跨度 ' + sp + 'px，白字占比 ' + (wbar < 0 ? '?' : wbar.toFixed(4)) + '），本轮打完了')
+      hr = eye.hintRow()
+      Log.i('任务栏已空（提示行 y=' + hr.y + '，左白 ' + hr.wl + ' / 右白 ' + hr.wr + (hr.dim ? '，压暗帧' : '') + '），本轮打完了')
       saveShot('round-done')
       finished = true
       break
@@ -649,7 +684,11 @@ function waitBattle() {
 function recover() {
   try {
     if (isTaskDialogUp()) hand.tapPoint('dialogCloseX', '关对话')
-    if (isActivityOpen()) hand.tapPoint('activityCloseX', '关活动弹窗')
+    // 不再只盲点一下 activityCloseX：活动弹窗可能还叠着「推送设置」子窗口（'sub'），
+    // 统一交给 closeActivity 按三态处理（该点哪个 ✕ 点哪个，关不掉会留 close-fail 图）。
+    if (activityUiState(false) !== 'closed') {
+      if (!closeActivity()) Log.w('兜底：每日活动弹窗关不掉')
+    }
     sleep(800)
   } catch (e) {
     Log.e('兜底失败：' + e.message)
@@ -678,6 +717,12 @@ function loop() {
       // 战斗里不点任何东西：以前战斗时任务栏被藏住被误判成打完，下一轮直接在
       // 战斗/寻路途中点「活动」，把角色自动寻路打断。现在先等战斗结束再继续。
       if (!waitOutBattle()) throw new Error('战斗超过 180s 还没结束')
+      // 上一轮异常残留的每日活动弹窗（可能还叠着「推送设置」子窗口）会盖住任务栏，
+      // 先收掉再看任务栏真实状态；关不掉就是硬阻塞，直接抛出去记失败，不带着面板继续跑。
+      if (activityUiState(true) !== 'closed') {
+        Log.w('每日活动弹窗还开着（上一轮残留），先关掉再判断任务栏')
+        if (!closeActivity()) throw new Error('每日活动弹窗关不掉（残留）')
+      }
       // 身上已经挂着任务：这时再点「参加」不会给新任务，只会白跑一遍，
       // 表现出来就是「任务已经领了还在反复领」。正确处理是直接去把它做完。
       if (hasQuest()) {
@@ -886,7 +931,7 @@ function isCaptureError(e) {
 function main() {
   Log.init()
   Log.i('玄武堂脚本启动 build=' + BUILD + '，dryRun=' + config.dryRun)
-  Log.i('关键参数：寻路保护=' + (config.delays.walkQuiet / 1000) + 's，按钮白字下限=' + config.tealWhiteMin)
+  Log.i('关键参数：寻路保护=参加' + (config.delays.walkQuiet / 1000) + 's/任务栏' + (config.delays.walkQuietQuest / 1000) + 's，按钮白字下限=' + config.tealWhiteMin)
   notify('玄武堂 build ' + BUILD + ' 启动中…')
 
   const other = findOtherInstance()

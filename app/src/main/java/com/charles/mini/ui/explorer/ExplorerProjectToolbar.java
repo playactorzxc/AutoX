@@ -1,0 +1,146 @@
+package com.charles.mini.ui.explorer;
+
+import android.content.Context;
+import android.util.AttributeSet;
+import android.view.View;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.cardview.widget.CardView;
+
+import butterknife.BindView;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import com.stardust.autojs.project.ProjectConfig;
+import com.stardust.autojs.project.ProjectLauncher;
+import com.stardust.pio.PFile;
+
+import kotlinx.coroutines.BuildersKt;
+import kotlinx.coroutines.CoroutineScopeKt;
+import kotlinx.coroutines.Dispatchers;
+import kotlinx.coroutines.CoroutineStart;
+import kotlin.Unit;
+import kotlin.coroutines.EmptyCoroutineContext;
+
+import com.charles.mini.autojs.AutoJs;
+import com.charles.mini.model.explorer.ExplorerChangeEvent;
+import com.charles.mini.model.explorer.ExplorerItem;
+import com.charles.mini.model.explorer.Explorers;
+import com.charles.mini.ui.build.BuildActivity;
+import com.charles.mini.ui.build.ProjectConfigActivity;
+import com.charles.mini.ui.build.ProjectConfigActivity_;
+import org.autojs.autoxjs.R;
+import org.greenrobot.eventbus.Subscribe;
+
+import java.io.File;
+
+/**
+ * 由 Kotlin 文件 {@code ExplorerProjectToolbar.kt} 转换而来。
+ */
+public class ExplorerProjectToolbar extends CardView {
+
+    private ProjectConfig mProjectConfig;
+    private PFile mDirectory;
+
+    @BindView(R.id.project_name)
+    public TextView mProjectName;
+
+    public ExplorerProjectToolbar(Context context) {
+        super(context);
+        init();
+    }
+
+    public ExplorerProjectToolbar(Context context, AttributeSet attrs) {
+        super(context, attrs);
+        init();
+    }
+
+    public ExplorerProjectToolbar(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+        init();
+    }
+
+    private void init() {
+        inflate(getContext(), R.layout.explorer_project_toolbar, this);
+        ButterKnife.bind(this);
+        setOnClickListener(view -> edit());
+    }
+
+    public void setProject(final PFile dir) {
+        // 等价于 Kotlin: CoroutineScope(Dispatchers.Main).launch { withContext(Dispatchers.IO) { ... } ... }
+        // 读取配置文件放到 IO 线程，UI 更新回到主线程。
+        BuildersKt.launch(CoroutineScopeKt.CoroutineScope(Dispatchers.getIO()),
+                EmptyCoroutineContext.INSTANCE, CoroutineStart.DEFAULT, (coroutineScope, cont) -> {
+                    final ProjectConfig projectConfig = ProjectConfig.fromProject(new File(dir.getPath()));
+                    if (projectConfig == null) {
+                        post(() -> setVisibility(GONE));
+                        return Unit.INSTANCE;
+                    }
+                    mProjectConfig = projectConfig;
+                    mDirectory = dir;
+                    post(() -> {
+                        if (mProjectName != null) {
+                            mProjectName.setText(projectConfig.getName());
+                        }
+                    });
+                    return Unit.INSTANCE;
+                });
+    }
+
+    public void refresh() {
+        if (mDirectory != null) {
+            setProject(mDirectory);
+        }
+    }
+
+    @OnClick(R.id.run)
+    public void run() {
+        try {
+            new ProjectLauncher(mDirectory.getPath())
+                    .launch(AutoJs.getInstance().getScriptEngineService());
+        } catch (Exception e) {
+            e.printStackTrace();
+            Toast.makeText(getContext(), e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @OnClick(R.id.build)
+    public void build() {
+        BuildActivity.Companion.start(getContext(), mDirectory.getPath());
+    }
+
+    @OnClick(R.id.sync)
+    public void sync() {
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        Explorers.workspace().registerChangeListener(this);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        Explorers.workspace().unregisterChangeListener(this);
+    }
+
+    @Subscribe
+    public void onExplorerChange(ExplorerChangeEvent event) {
+        if (mDirectory == null) {
+            return;
+        }
+        ExplorerItem item = event.getItem();
+        if (event.getAction() == ExplorerChangeEvent.ALL
+                || item != null && mDirectory.getPath().equals(item.getPath())
+        ) {
+            refresh();
+        }
+    }
+
+    public void edit() {
+        ProjectConfigActivity_.intent(getContext())
+                .extra(ProjectConfigActivity.EXTRA_DIRECTORY, mDirectory.getPath())
+                .start();
+    }
+}

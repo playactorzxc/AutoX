@@ -535,9 +535,125 @@ function darkInk(region, maxSum) {
 }
 
 /**
- * 区域内「有文字的行」覆盖的纵向跨度（实机像素）。
+ * 提示行用色：
+ *   正常帧——纯黄 (253,253,1) / 纯白 (254,254,254)；
+ *   压暗帧——整屏被对话/面板的半透明遮罩乘了约 0.5（实测白 254→135、黄 253→127），
+ *           两种颜色都还在同一相对位置，只是亮度减半。
+ */
+function hintYellow(r, g, b, dim) {
+  if (!dim) return r >= 200 && g >= 200 && b <= 90
+  // 压暗版：r≈g 且远大于 b；|r-g|<=24 用来挡黄绿色背景（树叶实测 g-r 有 30~90）
+  return r >= 85 && g >= 85 && Math.abs(r - g) <= 24 && b <= Math.min(r, g) * 0.35
+}
+function hintWhite(r, g, b, dim) {
+  if (!dim) return r >= 200 && g >= 200 && b >= 200
+  // 压暗版白字：灰白且不偏色（max-min<=24），阈值 90 留出 0.35~0.55 遮罩倍率的余量
+  var mn = Math.min(Math.min(r, g), b)
+  var mx = Math.max(Math.max(r, g), b)
+  return mn >= 90 && mx - mn <= 24
+}
+
+/** hintRow 的一趟扫描（正常/压暗两套阈值共用）：找黄字块并验左右两侧是否都有白字 */
+function hintScan(img, r, stepX, stepY, dim) {
+  var rows = []
+  var clusters = []
+  var best = { hit: false, y: 0, wl: 0, wr: 0, dim: dim }
+  var y, x, c, rr, gg, bb, cnt, xmin, xmax, i, cl, wl, wr, yy
+  // 1) 逐行找黄字像素
+  for (y = r[1]; y < r[1] + r[3]; y += stepY) {
+    cnt = 0
+    xmin = 999999
+    xmax = -1
+    for (x = r[0]; x < r[0] + r[2]; x += stepX) {
+      c = images.pixel(img, x, y)
+      rr = (c >> 16) & 0xff
+      gg = (c >> 8) & 0xff
+      bb = c & 0xff
+      if (hintYellow(rr, gg, bb, dim)) {
+        cnt++
+        if (x < xmin) xmin = x
+        if (x > xmax) xmax = x
+      }
+    }
+    if (cnt >= config.hintYellowMin) rows.push([y, xmin, xmax])
+  }
+  // 2) 极近的黄字行并成一块（字块内部有断行，下划线又离字底几行）：
+  //    簇结构 [x0, x1, y0, y1]，行间空隙 <= 8 实机像素算同一块
+  for (i = 0; i < rows.length; i++) {
+    if (clusters.length > 0 && rows[i][0] - clusters[clusters.length - 1][3] <= 8) {
+      cl = clusters[clusters.length - 1]
+      if (rows[i][1] < cl[0]) cl[0] = rows[i][1]
+      if (rows[i][2] > cl[1]) cl[1] = rows[i][2]
+      cl[3] = rows[i][0]
+    } else {
+      clusters.push([rows[i][1], rows[i][2], rows[i][0], rows[i][0]])
+    }
+  }
+  // 3) 每块验「黄字左右两侧都有白字」
+  for (i = 0; i < clusters.length; i++) {
+    cl = clusters[i]
+    wl = 0
+    wr = 0
+    for (yy = cl[2]; yy <= cl[3]; yy += stepY) {
+      for (x = r[0]; x < r[0] + r[2]; x += stepX) {
+        c = images.pixel(img, x, yy)
+        if (hintWhite((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, dim)) {
+          if (x < cl[0] - 4) wl++
+          else if (x > cl[1] + 4) wr++
+        }
+      }
+    }
+    if (wl >= config.hintWhiteLeftMin && wr >= config.hintWhiteRightMin) {
+      return { hit: true, y: Math.round((cl[2] + cl[3]) / 2), wl: wl, wr: wr, dim: dim }
+    }
+    if (wl + wr > best.wl + best.wr) {
+      best = { hit: false, y: Math.round((cl[2] + cl[3]) / 2), wl: wl, wr: wr, dim: dim }
+    }
+  }
+  return best
+}
+
+/**
+ * 任务栏「打完提示行」检测：「打开活动看看吧」在不在。
  *
- * 用来判任务栏里还有没有任务，不依赖颜色、也不锚定具体行位置 —— 因为任务栏有
+ * 【为什么不再用 textSpanRel】2026-12-15 实测两个方向都错：
+ *   - 有任务的「采药探险」帧（nq3/nq4）文字行稀疏，只量到 78px < 100 → 被当成没任务，
+ *     每轮接完任务都报「任务栏里没有任务，这次没接上」，三连败停脚本；
+ *   - 只剩提示行的打完帧（m1/cur10/after_finish）半透明面板把场景亮点也算成文字，
+ *     量到 144px > 100 → 被当成还有任务。
+ * 提示行本身有很硬的签名：白「打开」+ 纯黄「活动」（实机 253,253,1，带下划线）+ 白「看看吧」。
+ *   - 有任务的帧里任务名绿、地名红、正文白，整块没有纯黄；
+ *   - 「剩余X分钟」的数字也是纯黄，但它左边只有「剩余」一个白词、右边没有任何白字，
+ *     所以判据要求【黄字块左右两侧都有白字】，把它排除掉；
+ *   - 带/不带摄妖香两种布局的提示行上下差约 90 实机像素，区域给足高度、不锚固定行。
+ * 真机 16 帧复算（步长 x4 / y3 实机像素）：
+ *   打完 7 帧：提示行黄块 y467~497 / x2305~2369，左白 39~46、右白 100~129 样本；
+ *   有任务 6 帧：只有剩余分钟黄块（y350~374），右白恒为 0；
+ *   被活动面板/战斗盖住的帧：没有任何黄块。
+ * 【压暗回退】2026-12-15 15:22 采药探险结算后弹出「若木流光」NPC 对话，整屏被遮罩压暗一半
+ * （白 254→135、黄 253→127），正常阈值读不到提示行 → waitBattle 干等 150s 超时。
+ * 所以正常阈值不命中时再按压暗阈值扫一遍（只多一次扫描）；有任务的帧被压暗后照样不命中
+ * （整屏压暗模拟测试 nq4/cur1/6801982 均 False，只剩剩余分钟黄块、右白恒 0）。
+ *
+ * 返回 { hit, y, wl, wr, dim }：hit = 提示行在不在；y/wl/wr/dim 写日志用。
+ */
+function hintRow() {
+  var r = toScreen(config.hintArea)
+  var img = shot(false)
+  var stepX = Math.max(2, Math.round(3 * screen.sx))
+  var stepY = Math.max(2, Math.round(2 * screen.sy))
+  var res = hintScan(img, r, stepX, stepY, false)
+  if (res.hit) return res
+  var dim = hintScan(img, r, stepX, stepY, true)
+  if (dim.hit) return dim
+  return res
+}
+
+/**
+ * 【已废弃，仅留作对照】区域内「有文字的行」覆盖的纵向跨度（实机像素）。
+ * build 2026121513 起任务栏判据改用 hintRow（提示行黄字），本函数不再被调用。
+ *
+ * 原来用来判任务栏里还有没有任务，不依赖颜色、也不锚定具体行位置 —— 因为任务栏有
  * 两种布局：带摄妖香时会有「剩余X分钟」框、任务名是彩色；没有摄妖香时直接是
  * 灰白描述，整块还会上移。唯一稳定的是高度：
  *   有任务（两种布局都算）实测跨度 180~216px，打完只剩一行提示，跨度 32px。
@@ -650,6 +766,7 @@ module.exports = {
   colorInk: colorInk,
   whiteInk: whiteInk,
   darkInk: darkInk,
+  hintRow: hintRow,
   textSpan: textSpan,
   textSpanRel: textSpanRel,
   rgbAt: rgbAt,
