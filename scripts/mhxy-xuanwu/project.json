@@ -1,0 +1,13 @@
+{
+  "name": "梦幻玄武堂",
+  "packageName": "org.autojs.mhxy.xuanwu",
+  "versionCode": 1,
+  "versionName": "0.1.0",
+  "mainScript": "main.js",
+  "icon": null,
+  "scripts": {},
+  "assets": [],
+  "launchConfig": {
+    "hideLogs": false
+  }
+}

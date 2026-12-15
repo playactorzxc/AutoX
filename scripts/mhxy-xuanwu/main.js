@@ -1,0 +1,836 @@
+/**
+ * 梦幻西游 · 畅玩服「再续前缘」—— 帮派玄武堂任务自动循环
+ *
+ * 实测流程（2026-12-14 在 2720x1260 真机上完整跑通，逐帧截图确认）：
+ *   1. 点顶部「活动」→ 每日活动弹窗（标题栏变浅蓝＝已打开）
+ *   2. 左列点「其他任务」→ 面板内子页签「帮派任务」（默认选中）→ 点「玄武堂任务」卡片右侧红色「参加」
+ *   3. 「给我些任务」对话：站在厢房总管旁边时立刻弹出（若在野外会先自动寻路约 15s）
+ *   4. 点「给我些任务」，对话消失＝任务接上了
+ *   5. 【关键】点弹窗右上角 X 关掉「每日活动」——它不会自己关，不关掉后面所有点击都被它吃掉
+ *   6. 点任务栏第一条红字 → 客户端自动寻路
+ *   7. 约 45s 自动战斗结束，回到世界，任务栏变回「打开活动看看吧」，没有需要点的结算弹窗
+ *   8. 累计到 dailyLimit 收工
+ *
+ * 为什么不用 OCR：实机验证 paddle 在 execScriptFile 起的引擎里读不出任何文字，
+ * 而按钮位置固定，所以改成「固定点 + 颜色探针」，状态判断靠像素颜色，快且稳。
+ */
+
+const ROOT = '/sdcard/脚本/mhxy-xuanwu'
+const CRASH = ROOT + '/shots/crash.log'
+
+/**
+ * 版本号：每次改完推送就把它 +1。
+ * 启动日志第一行会打出来，用来确认设备上跑的到底是哪一版 ——
+ * adb push 只换文件，正在跑的实例用的是内存里的旧代码，必须重新点运行才会加载新的。
+ */
+const BUILD = 2026121407
+
+/** 出问题要留下痕迹：加载期的错误没人接，只能自己写文件 */
+function recordCrash(tag, e) {
+  const msg = '[' + new Date().toLocaleString() + '] ' + tag + '：' +
+    String((e && e.message) || e) + '\n' + String((e && e.stack) || '') + '\n'
+  try { console.error(msg) } catch (e1) {}
+  try {
+    files.ensureDir(CRASH)
+    files.append(CRASH, msg)
+  } catch (e2) {}
+}
+
+/**
+ * 给手机上一个看得见的反馈。
+ *
+ * 脚本是后台跑的，日志落在 /sdcard 里，跑的时候用户看不到 ——
+ * 不 toast 的话根本分不清「点了运行没反应」「跑起来但立刻退出了」「正在跑」这三种情况。
+ * 只在关键节点用：启动、就绪、每轮完成、退出原因。不要滥用，会挡画面。
+ */
+function notify(msg) {
+  try { toast(msg) } catch (e) {}
+  try { if (Log) Log.i('[提示] ' + msg) } catch (e) {}
+}
+
+/** exit() / 手动停止 都会抛 ScriptInterruptedException，这是正常结束，不是崩溃 */
+function isStopSignal(e) {
+  let n = ''
+  try { n = String(e.javaException ? e.javaException.getClass().getName() : (e && e.name)) } catch (e1) {}
+  if (n.indexOf('ScriptInterrupted') >= 0) return true
+  return String((e && e.message) || '').indexOf('ScriptInterrupted') >= 0
+}
+
+let config, eye, hand, Log
+// 最早的一句提示：只要脚本被引擎真的跑起来了，就该看到这个 toast（带版本号）。
+// 连这个都看不到，说明根本没启动；看到了但版本号是旧的，说明看的是旧实例。
+try { toast('玄武堂 build ' + BUILD + ' 启动中…') } catch (e0) {}
+try {
+  config = require('./config.js')
+  eye = require('./lib/eye.js')
+  hand = require('./lib/hand.js')
+  Log = require('./lib/log.js')
+} catch (e) {
+  recordCrash('加载模块失败', e)
+  try { toastLog('加载模块失败：' + e.message) } catch (e1) {}
+  exit()
+}
+
+// 存储换成 v2：旧版脚本用同一份计数，且它的 10 次并不都真的完成，不能继承
+let store = null
+try {
+  store = storages.create('mhxy_xuanwu_v2')
+} catch (e) {
+  recordCrash('打开进度存储失败', e)
+}
+
+let done = 0
+let running = true
+/**
+ * 终止标记：第 10 环把丰碑点中了（「帮派丰碑」面板弹出来）。
+ * 置上之后循环不再领新任务，直接收工 —— 这是用户定的口径，
+ * 也让脚本不必依赖「计满 10 次」那个和游戏环数并不同步的计数。
+ */
+let steleDone = false
+
+function pad(n) { return n < 10 ? '0' + n : '' + n }
+
+function todayKey() {
+  const d = new Date()
+  return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate())
+}
+
+function loadProgress() {
+  if (!store) return
+  const k = todayKey()
+  if (store.get('date') !== k) {
+    store.put('date', k)
+    store.put('done', 0)
+  }
+  done = store.get('done') || 0
+}
+
+function saveProgress() {
+  if (!store) return
+  store.put('done', done)
+}
+
+/**
+ * 调试用校正：根目录放一个 done.txt，写几就用几覆盖今天的次数（读一次就删）。
+ *
+ * 为什么需要：脚本的计数只在「走到 saveProgress」时才 +1，一旦某轮因为误判
+ * 提前 throw，就出现「游戏面板 5/10、脚本记着 6/10」这种偏差。次数要以游戏面板为准，
+ * 所以留一个 adb 就能改的口子，不用为了改个数字反复进编辑器。
+ */
+function applyDoneOverride() {
+  const f = ROOT + '/done.txt'
+  try {
+    if (!files.exists(f)) return
+    const raw = String(files.read(f)).replace(/\s+/g, '')
+    files.remove(f)
+    const v = parseInt(raw, 10)
+    if (!isNaN(v) && v >= 0) {
+      done = v
+      saveProgress()
+      Log.w('按 done.txt 把今日已完成次数校正为 ' + done)
+    }
+  } catch (e) {
+    Log.w('读 done.txt 失败：' + e.message)
+  }
+}
+
+function ensureGame() {
+  let pkg = null
+  try { pkg = currentPackage() } catch (e) { pkg = null }
+  if (pkg === config.gamePkg) return
+  // 取不到前台包名时也要拉一次：宁可多拉，也不能让 AutoX/微信（竖屏）留在前台
+  Log.w('前台是 ' + (pkg || '未知') + '，拉回游戏')
+  try {
+    app.launchPackage(config.gamePkg)
+    sleep(6000)
+  } catch (e) {
+    Log.e('拉起游戏失败：' + e.message)
+  }
+}
+
+/* ---------------- 状态探针（纯颜色，不依赖 OCR） ---------------- */
+
+/** 面板页签条的底色特征；正常态和被整体压暗时都算，世界画面同位置是暗的 */
+function isPanelTint(c) {
+  // 这条是关键：面板底色 g-r 只有 8~12，而天空的 g-r 有 40 左右，靠它把天空挡在外面
+  if ((c.g - c.r) > 22) return false
+  // 正常态：淡紫 (199,211,248)
+  if (c.r >= 165 && c.g >= 180 && c.b >= 205 && (c.b - c.r) >= 25) return true
+  // 面板开着但被对话/提示整体压暗：实测 (105,113,134)，再暗一点也有 (84,107,180)
+  if (c.r >= 70 && c.r <= 148 && c.g >= 80 && c.g <= 158 &&
+      c.b >= 110 && c.b <= 185 && (c.b - c.r) >= 14) return true
+  return false
+}
+
+/**
+ * 每日活动弹窗开着？
+ *
+ * 踩过的坑：
+ *   1) 只探标题栏一个点，接完任务的提示条正好盖住 → 读成「已关闭」→ 关弹窗被整步跳过；
+ *   2) 改成两个点之后，又遇到「面板开着但整体被压暗」(105,113,134) 被当成关着；
+ *   3) 标题栏兜底判定 (b>=175 && b-r>=12) 在面板【关着】时也会成立：
+ *      世界画面上方那块 UI 实测 (178,244,222)，b=222、b-r=44，照样过判据。
+ *      于是一启动就报「弹窗开着」，后面点页签、点参加全打在世界画面上，白耗一轮。
+ * 现在只认页签条两个点：开着实测 (171,182,227)/(84,107,180)，关着是 (51,29,24)/(74,63,46)，
+ * 分得很开，不需要兜底。宁可把「开着」判成「关着」（最多重开一次面板），
+ * 也不能把「关着」判成「开着」（后面所有点击全废）。
+ */
+function isActivityOpen(force) {
+  const pts = config.probes.activityOpen
+  // 两个点必须取同一帧：各截一张会一个读到开、一个读到关，判据自相矛盾
+  const cs = eye.rgbSample(pts, force)
+  const a = cs[0]
+  const b = cs[1]
+  if (!isPanelTint(a) || !isPanelTint(b)) return false
+  return Math.abs(a.r - b.r) <= 14 && Math.abs(a.g - b.g) <= 14 && Math.abs(a.b - b.b) <= 14
+}
+
+/** NPC 对话弹着？能扫到「给我些任务」那条青色按钮带就算弹着 */
+function isTaskDialogUp(force) {
+  return !!eye.findTealBlock(16, config.points.acceptBtn[1], force)
+}
+
+/* ---------------- 丰碑（第 10 环） ---------------- */
+
+/** 「帮派丰碑」排行榜面板的淡紫底特征；世界画面、每日活动面板都不满足 */
+function steleTint(c) {
+  return c.b >= 190 && (c.b - c.r) >= 50 && c.r >= 120 && c.r <= 200
+}
+
+/**
+ * 「帮派丰碑」排行榜开着？
+ *
+ * 这是第 10 环【点中了碑】的确证 —— 点了碑才会弹这个面板。用户定的口径是：
+ * 点丰碑成功就是整个脚本的终止标记，所以这个判断是收工的唯一依据。
+ * 拿它当依据比「计到第几环」可靠得多：游戏的「当前第N环」和脚本的
+ * 「今日已完成次数」实测并不同步（出现过面板 8/10、手上已经在做第 10 环）。
+ *
+ * 两个点必须同帧取色，且彼此颜色接近，避免一个读到一个读到不开自相矛盾。
+ */
+function isStelePanel(force) {
+  const cs = eye.rgbSample(config.probes.stele, force)
+  const a = cs[0]
+  const b = cs[1]
+  if (!steleTint(a) || !steleTint(b)) return false
+  return Math.abs(a.r - b.r) <= 30 && Math.abs(a.g - b.g) <= 30 && Math.abs(a.b - b.b) <= 30
+}
+
+/* ---------------- 第 1 步：打开活动弹窗 ---------------- */
+
+function openActivity() {
+  for (let i = 1; i <= 3 && running; i++) {
+    if (isActivityOpen(true)) return true
+    hand.tapPoint('activityBtn', '活动按钮')
+    if (eye.waitCond(isActivityOpen, 6000, 400)) {
+      Log.i('活动弹窗已打开')
+      return true
+    }
+    // waitCond 内部把异常吞成 false，截图通道挂了会被伪装成「弹窗打不开」，
+    // 白白连点三次还把错误信息丢掉。这里强采一次，让真正的异常冒到 loop 去重建截图。
+    isActivityOpen(true)
+    // 打不开通常是屏幕上有浮层（侧边格子菜单之类）把点击吃掉了。
+    // 点一下世界里的空处把浮层收起（侧边菜单点外面会关），再重试。
+    // 不用 back()：梦幻里返回键会弹「系统」面板，反而多一层。
+    Log.w('活动弹窗没打开（第 ' + i + ' 次），点空处收浮层后重试')
+    hand.tapPoint('safeTap', '点空处收浮层')
+    sleep(1000)
+  }
+  return false
+}
+
+/* ---------------- 第 2 步：帮派任务 → 玄武堂 参加 ---------------- */
+
+function pickXuanwu() {
+  // 点页签/参加之前必须确认弹窗真的还开着：否则这两个点会落到世界画面里，
+  // 轻则白点，重则点开别的面板把后面的点击全挡住（17:48~17:50 那三轮就是这么废的）。
+  if (!isActivityOpen(true)) {
+    Log.w('进帮派任务页之前弹窗已经关了，重新打开')
+    if (!openActivity()) return false
+  }
+  // 第一步：左列切到「其他任务」。
+  // 面板每次打开都停在第一页「节日活动」，而玄武堂卡片只在「其他任务 → 帮派任务」下；
+  // 少了这一步，后面点「帮派任务」子页签的那个点会落在节日活动页的内容区，等于白点。
+  hand.tapPoint('otherTaskTab', '其他任务页签')
+  sleep(config.delays.uiSettle)
+  if (!isActivityOpen(true)) {
+    Log.w('点完左侧页签弹窗不见了，重开后再点一次')
+    if (!openActivity()) return false
+    hand.tapPoint('otherTaskTab', '其他任务页签(重试)')
+    sleep(config.delays.uiSettle)
+  }
+  // 第二步：面板里的子页签「帮派任务」（切到其他任务时它默认就选中，点一次只会更保险）
+  hand.tapPoint('guildTaskTab', '帮派任务子页签')
+  sleep(config.delays.stepGap)
+  // 第三步：玄武堂卡片右侧的红色「参加」
+  hand.tapPoint('joinBtn', '玄武堂参加')
+  // 点参加同样会触发客户端自动寻路（跑向玄武堂总管），同样不能被打断
+  hand.lockout(config.delays.walkQuiet)
+  sleep(config.delays.uiSettle)
+  return true
+}
+
+/* ---------------- 第 3-4 步：等对话 → 给我些任务 ---------------- */
+
+function acceptTask() {
+  // 站在总管旁边时对话立刻弹出；在野外则是先寻路再弹，约 15s
+  if (!eye.waitCond(isTaskDialogUp, config.delays.dialogWait, 600)) {
+    Log.w('没等到「给我些任务」对话。若是身上已有未完成的玄武堂任务，点参加不会弹对话，')
+    Log.w('需要先手动把手上那环做完或取消；若屏幕上有浮层（侧边菜单等）也会点不出对话')
+    return false
+  }
+  // 对话框会漂，改成一屏一屏重新定位按钮，点完立刻复检
+  // 6 轮而不是 4 轮：点完参加要先等 15s 寻路保护，剩下的时间要够人从远处走到厢房
+  for (let i = 1; i <= 6 && running; i++) {
+    // 点完「参加」游戏就开始自动寻路，保护期内不能点任何地方。
+    // 这里先把保护期等过去再动手 —— 对话是 NPC 弹的，不会自己消失，等得起。
+    const left = hand.quietLeft()
+    if (left > 0) {
+      Log.i('寻路保护中，等 ' + Math.ceil(left / 1000) + 's 再点「给我些任务」')
+      sleep(left + 200)
+    }
+    const btn = eye.findTealBlock(14, config.points.acceptBtn[1], true)
+    if (btn) {
+      Log.i('青色按钮 @' + btn.cx + ',' + btn.cy + '（宽 ' + (btn.x1 - btn.x0) + '，采样 ' + btn.n + '）')
+      hand.tap(btn.cx, btn.cy, '给我些任务')
+    } else {
+      // 扫不到就【什么都不点】。
+      // 以前这里退回固定点，那是噩梦：自动寻路途中固定点落在世界画面上，
+      // 一点就把寻路打断（实测 18:31，点完参加才 2 秒就误点了一次）。
+      Log.w('第 ' + i + ' 次没扫到成对按钮，稍等再看（不乱点）')
+      sleep(900)
+      continue
+    }
+    sleep(1300)
+    // 按钮带消失 = 点中了（剩下的是任务确认页）
+    if (!isTaskDialogUp(true)) {
+      Log.i('任务接上了')
+      return true
+    }
+    Log.w('点完对话还在（第 ' + i + ' 次）')
+  }
+  // 3 次还有青色残留：不再判失败——误判成失败会重跑整轮、白扣一次每日次数。
+  // 先继续，靠后面的日志核对；真没接上，下一轮也能自然恢复。
+  Log.e('「给我些任务」点了 3 次仍有青色残留，先当接上了继续，请核对日志')
+  return true
+}
+
+/* ---------------- 第 5 步：关掉每日活动弹窗 ---------------- */
+
+/**
+ * 连着两次采样都说「关着」才算真关掉。
+ *
+ * 这台机器点击生效常常要 1.5s 以上，只采样一次读到的还是点击前的旧帧；
+ * 而面板关闭时有一段淡出动画，帧整体变暗也会让探针判成「关着」。
+ * 所以两次采样间隔给到 1200ms，避开动画那一瞬。
+ */
+function closedForSure() {
+  if (isActivityOpen(true)) return false
+  sleep(1200)
+  return !isActivityOpen(true)
+}
+
+function closeActivity() {
+  // 这一步最容易漏：弹窗不关，后面点红字全被它吃掉。
+  // 接完任务的提示条会盖住面板顶部，先等它收起再判断，否则会误判成「已关闭」直接跳过。
+  sleep(config.delays.uiSettle)
+  if (closedForSure()) {
+    Log.i('每日活动弹窗已关闭' + probeText())
+    return true
+  }
+  const p = config.points.activityCloseX
+  const bx = Math.round(p[0] * eye.sx())
+  const by = Math.round(p[1] * eye.sy())
+  const dx = Math.round(28 * eye.sx())
+  // 上层弹窗会盖住活动面板的 ✕，怎么点都关不掉。
+  // 实测「帮派响应」弹窗的 ✕ 在 px(2014,141)，比活动面板的 ✕ 左 157、下 36（实机像素）。
+  // 18:31~18:33 连续三轮「弹窗关不掉（探针 195,209,252）」就是因为它挡在上面：
+  // 探针一直是面板色，说明活动面板根本没收到那几次点击。
+  const topX = bx - Math.round(111 * eye.sx())
+  const topY = by + Math.round(25 * eye.sy())
+  // 交替点：先试活动面板的 ✕，不行就先把上层弹窗关掉，再回来关面板
+  const spots = [[bx, by], [topX, topY], [bx, by], [topX, topY], [bx - dx, by], [bx + dx, by]]
+  for (let i = 0; i < spots.length; i++) {
+    hand.tap(spots[i][0], spots[i][1], '关每日活动弹窗(' + (i + 1) + ')')
+    sleep(config.delays.uiSettle)
+    if (closedForSure()) {
+      Log.i('每日活动弹窗已关闭' + probeText())
+      return true
+    }
+  }
+  Log.e('每日活动弹窗关不掉' + probeText())
+  return false
+}
+
+/** 把两个探针点的实时颜色写进日志，出问题时能直接看出判据错在哪（同帧取色） */
+function probeText() {
+  const pts = config.probes.activityOpen
+  const cs = eye.rgbSample(pts, false)
+  let s = '（探针'
+  for (let i = 0; i < cs.length; i++) {
+    s += ' ' + cs[i].r + ',' + cs[i].g + ',' + cs[i].b
+  }
+  return s + '）'
+}
+
+/* ---------------- 第 6 步：点任务栏红字自动寻路 ---------------- */
+
+function pathToTarget() {
+  hand.tapPoint('questLine', '任务栏红字(自动寻路)')
+  // 这一下之后客户端就开始自动寻路了，接下来 walkQuiet 毫秒内点任何地方
+  // （包括看起来空白的场景地面）都会让角色停下、寻路作废。
+  hand.lockout(config.delays.walkQuiet)
+  sleep(2500)
+}
+
+/** 把当前画面存一张到 shots/，用来事后校准坐标（例如第 10 环的碑） */
+function saveShot(tag) {
+  try {
+    const img = captureScreen()
+    const p = ROOT + '/shots/' + tag + '-' + todayKey() + '-' + Date.now() + '.png'
+    files.ensureDir(p)
+    images.save(img, p)
+    try { img.recycle() } catch (e0) {}
+    Log.i('画面已存 ' + p)
+  } catch (e) {
+    Log.w('存画面失败：' + e.message)
+  }
+}
+
+/**
+ * 第 10 环（每天最后一环）多一步：这一环是「点击丰碑」。
+ *
+ * 点任务栏红字后客户端会寻路到碑前，但**到站不会自动往下走**，
+ * 必须再点一下面前的碑状建筑才会触发。
+ * 这里先等够寻路时间，存一张到站画面（便于校准碑的坐标），再点碑。
+ */
+function tapStele(tag, waitMs) {
+  Log.i('第 ' + config.dailyLimit + ' 环：等寻路到碑前（' + Math.round(waitMs / 1000) + 's）')
+  sleep(waitMs)
+  saveShot(tag)
+  hand.tapPoint('stele', '点面前的丰碑')
+  sleep(2500)
+}
+
+/** 这一轮是不是每天最后一环（第 dailyLimit 环，丰碑那一环） */
+function isLastRound() {
+  return (done + 1) >= config.dailyLimit
+}
+
+/**
+ * 走一次碑前点碑，最多两次，命中返回 true。
+ *
+ * 「命中」不看任务栏、不看计环数，只看「帮派丰碑」面板有没有弹出来 ——
+ * 那是唯一点中的确证。第二次不是原地再点一下：如果上一步是点在地面上把寻路打断了，
+ * 人根本还不在碑前，原地补点只会又落在空地，所以先重新寻路。
+ */
+function tapSteleUntil() {
+  for (let i = 1; i <= 2 && running; i++) {
+    pathToTarget()
+    tapStele('stele-' + i, config.delays.walkArrive)
+    if (eye.waitCond(isStelePanel, 8000, 500)) {
+      Log.i('丰碑已点亮（「帮派丰碑」面板弹出），这就是今天的终止标记')
+      steleDone = true
+      return true
+    }
+    // waitCond 会把异常吞成 false，真采一次让截图通道的错误冒到 loop 去重建
+    isStelePanel(true)
+    Log.w('第 ' + i + ' 次点碑后面板没弹出，重新寻路再点一次')
+  }
+  Log.e('两次都没点中丰碑，本轮按失败处理')
+  return false
+}
+
+/**
+ * 跑完一轮，返回是否完成。
+ *
+ * 两条路：
+ *   1) 最后一环（点丰碑）：点中＝结束，直接返回，并置上 steleDone 终止标记；
+ *   2) 其它环：点任务栏 → 等任务栏文字跨度降到阈值以下。
+ * 另外还有一层兜底：游戏的「当前第N环」和脚本的「已完成次数」不同步时，
+ * isLastRound() 会算错（实测出现过面板 8/10、手上已经在做第 10 环），
+ * 这时只能等一轮超时后再按最后一环补点碑。兜底只允许在最后两环触发，
+ * 前面几环的点位附近可能有怪/掉落，乱点会把对话弹出来。
+ */
+function runRound() {
+  if (isLastRound()) return tapSteleUntil()
+  pathToTarget()
+  const ok = waitBattle()
+  if (ok) return true
+  const nearEnd = (done + 1) >= (config.dailyLimit - 1)
+  if (nearEnd && running && hasQuest() && !isStelePanel(true)) {
+    Log.w('这一轮没自己结束，按「最后一环」处理：重新走到碑前点一次')
+    return tapSteleUntil()
+  }
+  return false
+}
+
+/* ---------------- 第 7 步：等这一轮真打完 ---------------- */
+
+/**
+ * 这一轮真的打完了？
+ *
+ * 判据是「任务栏里文字覆盖的纵向跨度」—— 不依赖颜色、也不锚定具体行，
+ * 因为任务栏有两种布局，都必须覆盖：
+ *   a) 用了摄妖香：顶部有「剩余X分钟」框，任务名是彩色（绿「守护兽训练」）
+ *   b) 没用摄妖香：没有那个框，直接是灰白任务描述，整块还会上移
+ * 「剩余X分钟」是摄妖香的时间，不是每次都有，所以绝不能把判据压在那一行上。
+ *
+ * 阈值必须【按这一帧的底色动态算】：任务栏底色是 (86,87,73)，亮度和 246，
+ * 用固定阈值 180 会把整块面板当成文字，跨度恒等于区域高度，「打完」永远判不出来
+ * （2026-12-14 19:01 实测，点完丰碑任务栏已空还判「有任务」，白等 90s 后补点了一次）。
+ * 详见 lib/eye.js 的 textSpanRel。
+ *
+ * 实测：有任务（两种布局）跨度 160~276px，打完后只剩一行提示 24px。
+ */
+function questDone() {
+  return eye.textSpanRel(config.questArea, 4,
+    config.questRowMin, config.questTextMargin) < config.questSpanMin
+}
+
+/**
+ * 任务栏里还挂着任务吗（= 这一轮还没打完）？
+ * 直接取 questDone 的反面，避免再维护一套判据、再错一次。
+ * 这里不吞异常：截图通道挂了要冒到 loop 去重建，不能一直当成「还有任务」干等到超时。
+ */
+function hasQuest() {
+  return !questDone()
+}
+
+/**
+ * 等自动战斗结束。
+ *
+ * 不再死等 48s：打完的可靠信号是任务栏那条任务消失（彩字 → 白色「打开活动看看吧」）。
+ * 之前固定等满 48s，任务 30 秒就打完了也照等，白耗时间且容易在等的时候乱判状态。
+ * 只有连续两次都判成「没任务」才收工，防止任务栏刷新瞬间误判。
+ */
+/**
+ * 等自动战斗结束，返回「是否真的打完了」。
+ *
+ * 不再死等 48s：打完的可靠信号是任务栏那条任务消失（彩字 → 亮白「打开活动看看吧」）。
+ * 只有连续两次都判成「打完了」才收工，防止任务栏刷新瞬间误判。
+ * 返回值很重要：超时说明这轮没做完，调用方不能拿它当成功。
+ */
+function waitBattle() {
+  const end = Date.now() + config.delays.battleWait
+  let quiet = 0
+  let finished = false
+  while (Date.now() < end && running) {
+    sleep(3000)
+    if (!questDone()) {
+      quiet = 0
+      continue
+    }
+    quiet++
+    if (quiet >= 2) {
+      Log.i('任务栏已空，本轮打完了')
+      finished = true
+      break
+    }
+  }
+  sleep(config.delays.settleWait)
+  return finished
+}
+
+/* ---------------- 兜底 ---------------- */
+
+function recover() {
+  try {
+    if (isTaskDialogUp()) hand.tapPoint('dialogCloseX', '关对话')
+    if (isActivityOpen()) hand.tapPoint('activityCloseX', '关活动弹窗')
+    sleep(800)
+  } catch (e) {
+    Log.e('兜底失败：' + e.message)
+  }
+}
+
+/* ---------------- 主循环 ---------------- */
+
+function loop() {
+  let fail = 0
+  let capFix = 0
+  while (running && done < config.dailyLimit) {
+    Log.status('第 ' + (done + 1) + '/' + config.dailyLimit + ' 次进行中')
+    Log.i('———— 第 ' + (done + 1) + ' 次开始 ————')
+    try {
+      ensureGame()
+      // 寻路保护期内不做任何操作：点一下就会让正在跑的自动寻路作废。
+      // 正常流程不会撞上（上一轮至少 40s），这里是给异常返回兜底。
+      const quietLeft = hand.quietLeft()
+      if (quietLeft > 0) {
+        Log.i('寻路保护中，等 ' + Math.ceil(quietLeft / 1000) + 's 再开新一轮')
+        sleep(quietLeft + 200)
+      }
+      // 身上已经挂着任务：这时再点「参加」不会给新任务，只会白跑一遍，
+      // 表现出来就是「任务已经领了还在反复领」。正确处理是直接去把它做完。
+      if (hasQuest()) {
+        Log.w('任务栏已挂着任务，直接去完成，不再重复领')
+        if (!runRound()) throw new Error('身上那环任务没做完')
+        done++
+        saveProgress()
+        fail = 0
+        capFix = 0
+        Log.i('完成第 ' + done + ' 次，累计 ' + done + '/' + config.dailyLimit)
+        Log.status('已完成 ' + done + '/' + config.dailyLimit)
+        notify('玄武堂完成 ' + done + '/' + config.dailyLimit)
+        if (steleDone) break
+        continue
+      }
+      if (!openActivity()) throw new Error('打不开每日活动弹窗')
+      if (!pickXuanwu()) throw new Error('进不了帮派任务页')
+      if (!acceptTask()) throw new Error('没接到任务')
+      // 接完任务必须马上关掉每日活动弹窗，否则后面点红字会被弹窗吃掉
+      if (!closeActivity()) throw new Error('每日活动弹窗关不掉')
+      // 关掉弹窗后先确认任务栏真挂着任务：没有的话点红字是白点，
+      // 后面 waitBattle 会立刻判成「已打完」，等于白记一次完成。
+      // 注意要给它几秒：接完任务后任务栏不是立刻刷新，实测延迟 1~3 秒，
+      // 立刻检查会读到上一环残留的「打开活动看看吧」，误判成「没接上」（18:23 那轮）。
+      if (!eye.waitCond(hasQuest, 10000, 800)) throw new Error('任务栏里没有任务，这次没接上')
+      if (!runRound()) throw new Error('本轮没等到任务结束')
+
+      done++
+      saveProgress()
+      fail = 0
+      capFix = 0
+      Log.i('完成第 ' + done + ' 次，累计 ' + done + '/' + config.dailyLimit)
+      Log.status('已完成 ' + done + '/' + config.dailyLimit)
+      notify('玄武堂完成 ' + done + '/' + config.dailyLimit)
+      if (steleDone) break
+    } catch (e) {
+      // 截图通道挂了不是业务失败：重建后重跑这一轮，不记 fail。
+      // AutoX 一回到前台 capturer 就失效，不重建的话三次全废（18:19 那轮）。
+      if (isCaptureError(e) && capFix < 2) {
+        capFix++
+        Log.w('截图通道失效（' + e.message + '），重建后重跑这一轮')
+        try { eye.release() } catch (e0) {}
+        sleep(1000)
+        if (initCapture()) continue
+      }
+      fail++
+      Log.e('失败(' + fail + '/3)：' + e.message)
+      recover()
+      if (fail >= 3) {
+        Log.e('连续失败 3 次，停止脚本')
+        notify('连续失败 3 次，脚本已停止，请看日志')
+        break
+      }
+    }
+  }
+}
+
+/**
+ * 收工清痕迹：删掉这一趟跑出来的截图和日志。
+ *
+ * 只在「点碑成功」这条路上清。连续失败退出时一律保留 —— 出事那一次的证据不能删。
+ * crash.log 单独留一份（先读进内存，删完目录再写回去），崩溃是最难复现的一类问题。
+ *
+ * 注意：这个函数之后【不能再写日志】。Log 每写一行都会 files.ensureDir 把目录建回来，
+ * 刚删干净的痕迹立刻又出现一个单行文件。
+ */
+function cleanTraces() {
+  const cfg = config.traces || {}
+  if (!cfg.cleanShotsOnFinish && !cfg.cleanLogsOnFinish) return
+  const crash = ROOT + '/shots/crash.log'
+  let bak = null
+  if (cfg.keepCrashLog) {
+    try { if (files.exists(crash)) bak = String(files.read(crash)) } catch (e) { bak = null }
+  }
+  if (cfg.cleanShotsOnFinish) {
+    try { files.removeDir(ROOT + '/shots') } catch (e) {}
+  }
+  if (cfg.cleanLogsOnFinish) {
+    try { files.removeDir(ROOT + '/logs') } catch (e) {}
+  }
+  if (bak !== null) {
+    try { files.ensureDir(crash); files.write(crash, bak) } catch (e) {}
+  }
+}
+
+function finish() {
+  if (steleDone) {
+    Log.i('丰碑已点亮（终止标记），今天到此收工')
+    notify('丰碑已点亮，收工（痕迹稍后清掉）')
+  } else if (done >= config.dailyLimit) {
+    Log.i('今日玄武堂已做满 ' + config.dailyLimit + ' 次，脚本退出')
+    notify('玄武堂今日已做满 ' + config.dailyLimit + ' 次，收工')
+  } else {
+    Log.w('脚本提前结束，今日完成 ' + done + '/' + config.dailyLimit)
+    notify('玄武堂提前结束：' + done + '/' + config.dailyLimit)
+  }
+  Log.status('结束 ' + done + '/' + config.dailyLimit)
+  sleep(1500)
+  // 先关悬浮窗，再清痕迹，最后退出；顺序反了会留下一个单行的日志文件
+  Log.close()
+  if (steleDone) cleanTraces()
+  exit()
+}
+
+/**
+ * 找本项目里其它还在跑的脚本实例。
+ * 两个实例同时跑会互相抢点击：一个刚关掉每日活动弹窗，另一个又点「参加」把它打开，
+ * 表现为「弹窗总是关不掉」「计数忽前忽后」「前台一会儿是游戏一会儿是微信」。
+ */
+function findOtherInstance() {
+  try {
+    const me = engines.myEngine()
+    let mine = null
+    try { mine = me.getId() } catch (e0) { mine = null }
+    // 拿不到自己的 id 就不做判断，宁可多跑一个实例也不能误杀自己
+    if (mine === null) return null
+    const all = engines.all()
+    for (let i = 0; i < all.length; i++) {
+      const e = all[i]
+      if (e === me) continue
+      let eid = null
+      try { eid = e.getId() } catch (e1) { eid = null }
+      if (eid !== null && eid === mine) continue
+      let src = ''
+      try { src = String(e.getSource()) } catch (e1) { src = '' }
+      // tools/run.js 只是把 main.js require 进来的诊断启动器，它的路径里同样含
+      // mhxy-xuanwu，直接按路径匹配会把自己人当成「另一个实例」误杀掉（18:29 实测）。
+      if (src.indexOf('/tools/run.js') >= 0) continue
+      if (src.indexOf('mhxy-xuanwu') >= 0) return src
+    }
+  } catch (e) {}
+  return null
+}
+
+/**
+ * 申请（或重建）横屏截图通道，成功返回 true。
+ *
+ * 为什么做成可重入：AutoX 被切到前台时 ScreenCapturer 会失效，之后每次截图都抛
+ * "image has been recycled" 或 "ScreenCapturer is not available"。
+ * 18:19 那轮就是这么废的 —— 第 6 次做完、AutoX 回到前台，第 7 次连续 3 次全挂在截图上，
+ * 而脚本只在启动时申请过一次，自己好不了。现在 loop 里检测到这类错误会再调一次这里。
+ */
+function initCapture() {
+  let savedFlag = null
+  if (store) {
+    const v = store.get('capLandscape')
+    if (v === true || v === false) savedFlag = v
+  }
+  // 每多试一个 flag 就多弹一次「允许录制」系统授权框（Android 每次 requestScreenCapture 都要用户点），
+  // 所以只留【两个真正不同】的候选：记住的那个 + 另一个。
+  // 之前是 [savedFlag, true, false, !savedFlag]，savedFlag=false 时等于 [false,true,false,true]，
+  // 一次不成要弹四遍授权 —— 用户看到的就是「启动一次弹了两次允许录制」。
+  const flags = []
+  if (savedFlag === false) { flags.push(false); flags.push(true) }
+  else { flags.push(true); flags.push(false) }
+
+  let capOk = false
+  let capFlag = null
+  for (let i = 0; i < flags.length && !capOk; i++) {
+    // 只拉一次游戏：每轮都 ensureGame 会把前台在 AutoX / 游戏之间来回切，
+    // 截图通道刚建好就失效，于是又重建又弹授权，死循环。
+    if (i === 0) ensureGame()
+    if (i > 0) {
+      try { images.stopScreenCapturer() } catch (e0) {}
+      // 投影被回收后，缓存里那张图已经作废，必须清掉，否则后面 images.pixel 会报
+      // "image has been recycled"
+      try { eye.release() } catch (e0) {}
+      sleep(800)
+    }
+    if (!requestScreenCapture(flags[i])) {
+      // 授权框被打断（切走、误按取消）时这里就是 false，不能当成「拒绝权限」直接退出
+      Log.w('截图申请没通过（第 ' + (i + 1) + '/' + flags.length + ' 次，flag=' + flags[i] + '），重新申请')
+      sleep(1200)
+      continue
+    }
+    sleep(1500)
+    try {
+      eye.init()
+      capOk = true
+      capFlag = flags[i]
+    } catch (e) {
+      Log.w('截图方向不对（第 ' + (i + 1) + '/' + flags.length + ' 次，flag=' + flags[i] + '）：' + e.message)
+    }
+  }
+  if (!capOk) return false
+  if (store) store.put('capLandscape', capFlag)
+
+  const s = eye.size()
+  Log.i('屏幕 ' + s.w + 'x' + s.h + '，基准 ' + config.base.w + 'x' + config.base.h + '，flag=' + capFlag)
+  return true
+}
+
+/** 这个异常是不是「截图通道挂了」，挂了可以重建后再试，不该记成业务失败 */
+function isCaptureError(e) {
+  const m = String((e && e.message) || e)
+  return m.indexOf('recycled') >= 0 ||
+    m.indexOf('ScreenCapturer') >= 0 ||
+    m.indexOf('截图返回空') >= 0
+}
+
+function main() {
+  Log.init()
+  Log.i('玄武堂脚本启动 build=' + BUILD + '，dryRun=' + config.dryRun)
+  Log.i('关键参数：寻路保护=' + (config.delays.walkQuiet / 1000) + 's，按钮白字下限=' + config.tealWhiteMin)
+  notify('玄武堂 build ' + BUILD + ' 启动中…')
+
+  const other = findOtherInstance()
+  if (other) {
+    Log.e('已有另一个实例在跑（' + other + '），本实例退出，避免互相抢点击')
+    Log.status('重复启动，已退出')
+    notify('已有实例在跑，本实例退出')
+    sleep(2000)
+    Log.close()
+    exit()
+  }
+
+  // 无障碍没连上时 click() 会抛「无障碍服务未启动」，整轮全废（17:46 那次就是），
+  // 不如在申请截图之前就说清楚，省得用户看半天点击没反应。
+  let accOk = false
+  try { accOk = !!auto.service } catch (e0) { accOk = false }
+  if (!accOk) {
+    Log.e('无障碍服务未启动，点击会全部失败。请在 AutoX 里重新打开无障碍后再跑')
+    Log.status('无障碍未开，已退出')
+    notify('无障碍未开，点击会全部失败，请重开无障碍再跑')
+    sleep(2500)
+    Log.close()
+    exit()
+  }
+
+  // 截图必须是横屏 2720x1260。
+  //
+  // 坑（源码级）：ScreenCapturer 建投影时用的是
+  //   width  = ScreenMetrics.getOrientationAwareScreenWidth(orientation)  // LANDSCAPE 时 = deviceScreenHeight
+  //   height = ScreenMetrics.getOrientationAwareScreenHeight(orientation) // LANDSCAPE 时 = deviceScreenWidth
+  // 而 ScreenMetrics 每个进程只初始化一次。所以如果 AutoX 是在「横屏状态下」被启动的
+  // （比如游戏在前台时点开 AutoX），这两个值本身就反了，此时 requestScreenCapture(true)
+  // 反而会建出 1260x2720 的竖屏投影，抓到的画面被压扁、全废。
+  //
+  // 由于这个交换是对称的，此时改传 false 正好能拿到 2720x1260。所以两种 flag 都试，
+  // 每次失败先停掉旧投影再重新申请。同时在申请前把游戏顶到前台（游戏横屏锁定）。
+  // 因为 ScreenMetrics 每个进程只初始化一次，同一进程里哪一面能拿到横屏是固定的，
+  // 所以把上次成功的 flag 记下来，下次先试它，省掉一次授权弹框。
+  // 截图通道：启动时申请一次，之后失效了 loop 里会再调 initCapture() 重建
+  if (!initCapture()) {
+    Log.e('拿不到横屏截图。请回桌面、把手机竖着拿、重新打开 AutoX 后再跑一次')
+    Log.status('截图竖屏，已退出')
+    notify('拿不到横屏截图，已退出。请竖拿手机重开 AutoX 再跑')
+    sleep(2000)
+    Log.close()
+    exit()
+  }
+
+  loadProgress()
+  applyDoneOverride()
+  if (done >= config.dailyLimit) {
+    Log.i('今天已经做过 ' + done + ' 次，直接退出')
+    finish()
+  }
+  Log.i('今日已完成 ' + done + ' 次')
+  Log.i('当前状态：活动弹窗=' + isActivityOpen() + ' 对话=' + isTaskDialogUp())
+  notify('玄武堂就绪：今日 ' + done + '/' + config.dailyLimit)
+
+  loop()
+  finish()
+}
+
+try {
+  main()
+} catch (e) {
+  // exit()/手动停止 会抛 ScriptInterruptedException，原样抛出去 = 正常结束
+  if (isStopSignal(e)) throw e
+  recordCrash('崩溃', e)
+  notify('脚本崩了：' + e.message)
+}
