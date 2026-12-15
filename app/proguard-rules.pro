@@ -28,7 +28,7 @@
 -dontwarn java.lang.invoke.*
 -dontwarn **$$Lambda$*
 
--keep class org.autojs.autojs.devplugin.message.** {*;}
+-keep class com.charles.mini.devplugin.message.** {*;}
 -keep class org.mozilla.javascript.** { *; }
 -keep class com.jecelyin.editor.** { *; }
 -keep class com.stardust.automator.** { *; }
@@ -103,12 +103,7 @@
 
 -keepattributes Signature
 -keepattributes EnclosingMethod
-
-
-# Required to preserve the Flurry SDK
--keep class com.flurry.** { *; }
--dontwarn com.flurry.**
--keepattributes *Annotation*,EnclosingMethod,Signature
+-keepattributes *Annotation*
 
 -keepclasseswithmembers class * {
 	public <init>(android.content.Context, android.util.AttributeSet, int);

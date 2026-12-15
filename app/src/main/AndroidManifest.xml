@@ -387,7 +387,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
-        android:name="org.autojs.autojs.App"
+        android:name="com.charles.mini.App"
         android:allowBackup="true"
         android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
@@ -407,7 +407,7 @@
             android:value="2.1" />
 
         <activity
-            android:name="org.autojs.autojs.ui.splash.SplashActivity"
+            android:name="com.charles.mini.ui.splash.SplashActivity"
             android:exported="true"
             android:hardwareAccelerated="true"
             android:theme="@style/AppTheme.Splash">
@@ -418,13 +418,13 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="org.autojs.autojs.ui.main.MainActivity"
+            android:name="com.charles.mini.ui.main.MainActivity"
             android:exported="true"
             android:launchMode="singleTask" />
         <activity
-            android:name="org.autojs.autojs.external.shortcut.ShortcutActivity"
+            android:name="com.charles.mini.external.shortcut.ShortcutActivity"
             android:exported="true"
-            android:taskAffinity="org.autojs.autojs.external.shortcut.ShortcutActivity"
+            android:taskAffinity="com.charles.mini.external.shortcut.ShortcutActivity"
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -434,7 +434,7 @@
         </activity>
 
         <provider
-            android:name="org.autojs.autojs.external.fileprovider.AppFileProvider"
+            android:name="com.charles.mini.external.fileprovider.AppFileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
@@ -444,41 +444,41 @@
         </provider>
 
         <activity
-            android:name="org.autojs.autojs.ui.edit.EditActivity_"
+            android:name="com.charles.mini.ui.edit.EditActivity_"
             android:configChanges="orientation|screenSize|uiMode"
             android:launchMode="standard"
             android:multiprocess="true"
-            android:taskAffinity="org.autojs.autojs.edit"
+            android:taskAffinity="com.charles.mini.edit"
             android:theme="@style/EditorTheme" />
-        <activity android:name="org.autojs.autojs.ui.settings.AboutActivity_" />
+        <activity android:name="com.charles.mini.ui.settings.AboutActivity_" />
         <activity
-            android:name="org.autojs.autojs.ui.settings.SettingsActivity"
+            android:name="com.charles.mini.ui.settings.SettingsActivity"
             android:theme="@style/AppTheme.Settings" />
-        <activity android:name="org.autojs.autojs.ui.error.ErrorReportActivity" />
+        <activity android:name="com.charles.mini.ui.error.ErrorReportActivity" />
         <activity
-            android:name="org.autojs.autojs.external.tasker.TaskerScriptEditActivity_"
+            android:name="com.charles.mini.external.tasker.TaskerScriptEditActivity_"
             android:configChanges="orientation|screenSize" />
-        <activity android:name="org.autojs.autojs.ui.edit.ViewSampleActivity" />
+        <activity android:name="com.charles.mini.ui.edit.ViewSampleActivity" />
         <activity
-            android:name="org.autojs.autojs.ui.user.LoginActivity_"
+            android:name="com.charles.mini.ui.user.LoginActivity_"
             android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name="org.autojs.autojs.ui.user.RegisterActivity_"
+            android:name="com.charles.mini.ui.user.RegisterActivity_"
             android:windowSoftInputMode="adjustResize" />
-        <activity android:name="org.autojs.autojs.ui.user.WebActivity_" />
+        <activity android:name="com.charles.mini.ui.user.WebActivity_" />
         <activity
-            android:name="org.autojs.autojs.ui.build.BuildActivity"
+            android:name="com.charles.mini.ui.build.BuildActivity"
             android:configChanges="orientation|screenSize" />
-        <activity android:name="org.autojs.autojs.ui.build.SignManageActivityKt" />
-        <activity android:name="org.autojs.autojs.ui.build.ProjectConfigActivity_" />
-        <activity android:name="org.autojs.autojs.ui.log.LogActivityKt" />
-        <activity android:name="org.autojs.autojs.ui.shortcut.ShortcutIconSelectActivity_" />
-        <activity android:name="org.autojs.autojs.ui.timing.TimedTaskSettingActivity_" />
+        <activity android:name="com.charles.mini.ui.build.SignManageActivityKt" />
+        <activity android:name="com.charles.mini.ui.build.ProjectConfigActivity_" />
+        <activity android:name="com.charles.mini.ui.log.LogActivityKt" />
+        <activity android:name="com.charles.mini.ui.shortcut.ShortcutIconSelectActivity_" />
+        <activity android:name="com.charles.mini.ui.timing.TimedTaskSettingActivity_" />
         <activity
-            android:name="org.autojs.autojs.ui.shortcut.ShortcutCreateActivity"
+            android:name="com.charles.mini.ui.shortcut.ShortcutCreateActivity"
             android:theme="@style/AppTheme.Transparent" />
         <activity
-            android:name="org.autojs.autojs.external.widget.ScriptWidgetSettingsActivity_"
+            android:name="com.charles.mini.external.widget.ScriptWidgetSettingsActivity_"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
@@ -490,22 +490,22 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="org.autojs.autojs.ui.error.IssueReporterActivity"
+            android:name="com.charles.mini.ui.error.IssueReporterActivity"
             android:theme="@style/IssueReporterTheme" />
 
-        <service android:name="org.autojs.autojs.external.ScriptExecutionIntentService" />
+        <service android:name="com.charles.mini.external.ScriptExecutionIntentService" />
         <service
-            android:name="org.autojs.autojs.external.foreground.ForegroundService"
+            android:name="com.charles.mini.external.foreground.ForegroundService"
             android:foregroundServiceType="connectedDevice" />
 
-        <activity android:name="org.autojs.autojs.external.tasker.TaskPrefEditActivity_" />
-        <activity android:name="org.autojs.autojs.ui.log.LogActivity_"/>
+        <activity android:name="com.charles.mini.external.tasker.TaskPrefEditActivity_" />
+        <activity android:name="com.charles.mini.ui.log.LogActivity_"/>
         <activity-alias
             android:name=".external.tasker.PluginActivity"
             android:exported="true"
             android:icon="@drawable/ic_android_eat_js"
             android:label="${appName}"
-            android:targetActivity="org.autojs.autojs.external.tasker.TaskPrefEditActivity_"
+            android:targetActivity="com.charles.mini.external.tasker.TaskPrefEditActivity_"
             tools:ignore="ExportedActivity">
             <intent-filter>
                 <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
@@ -513,7 +513,7 @@
         </activity-alias>
 
         <service
-            android:name="org.autojs.autojs.external.tile.LayoutBoundsTile"
+            android:name="com.charles.mini.external.tile.LayoutBoundsTile"
             android:exported="true"
             android:icon="@drawable/ic_circular_menu_bounds"
             android:label="@string/text_inspect_layout_bounds"
@@ -527,7 +527,7 @@
             </intent-filter>
         </service>
         <service
-            android:name="org.autojs.autojs.external.tile.LayoutHierarchyTile"
+            android:name="com.charles.mini.external.tile.LayoutHierarchyTile"
             android:exported="true"
             android:icon="@drawable/ic_circular_menu_hierarchy"
             android:label="@string/text_inspect_layout_hierarchy"
@@ -542,7 +542,7 @@
         </service>
 
         <receiver
-            android:name="org.autojs.autojs.external.receiver.StaticBroadcastReceiver"
+            android:name="com.charles.mini.external.receiver.StaticBroadcastReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -580,7 +580,7 @@
             </intent-filter>
         </receiver>
         <receiver
-            android:name="org.autojs.autojs.external.tasker.FireSettingReceiver"
+            android:name="com.charles.mini.external.tasker.FireSettingReceiver"
             android:exported="true"
             android:process=":background"
             tools:ignore="ExportedReceiver">
@@ -592,7 +592,7 @@
         </receiver>
 
         <activity
-            android:name="org.autojs.autojs.external.open.EditIntentActivity"
+            android:name="com.charles.mini.external.open.EditIntentActivity"
             android:exported="true"
             android:icon="@drawable/autojs_logo"
             android:label="@string/text_edit_script">
@@ -610,7 +610,7 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="org.autojs.autojs.external.open.RunIntentActivity"
+            android:name="com.charles.mini.external.open.RunIntentActivity"
             android:enabled="false"
             android:exported="true"
             android:icon="@drawable/autojs_logo"
@@ -631,7 +631,7 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="org.autojs.autojs.external.open.ImportIntentActivity"
+            android:name="com.charles.mini.external.open.ImportIntentActivity"
             android:exported="true"
             android:icon="@drawable/autojs_logo"
             android:label="@string/text_import_script"
@@ -642,7 +642,7 @@
 
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                
+
                 <data android:scheme="autoxscript"/>
                 <data android:scheme="file" />
                 <data android:scheme="content" />
@@ -662,7 +662,7 @@
         </service>
 
         <receiver
-            android:name="org.autojs.autojs.external.widget.ScriptWidget"
+            android:name="com.charles.mini.external.widget.ScriptWidget"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -673,14 +673,14 @@
                 android:resource="@xml/script_widget_config" />
         </receiver>
         <receiver
-            android:name="org.autojs.autojs.timing.TaskReceiver"
+            android:name="com.charles.mini.timing.TaskReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.stardust.autojs.action.task" />
             </intent-filter>
         </receiver>
         <receiver
-            android:name="org.autojs.autojs.ui.widget.DownloadReceiver"
+            android:name="com.charles.mini.ui.widget.DownloadReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
@@ -688,7 +688,7 @@
             </intent-filter>
         </receiver>
         <receiver
-            android:name="org.autojs.autojs.timing.work.AlarmManagerProvider$AlarmManagerBroadcastReceiver"
+            android:name="com.charles.mini.timing.work.AlarmManagerProvider$AlarmManagerBroadcastReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.stardust.autojs.action.check_task" />

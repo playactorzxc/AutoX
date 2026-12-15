@@ -23,7 +23,7 @@ const CRASH = ROOT + '/shots/crash.log'
  * 启动日志第一行会打出来，用来确认设备上跑的到底是哪一版 ——
  * adb push 只换文件，正在跑的实例用的是内存里的旧代码，必须重新点运行才会加载新的。
  */
-const BUILD = 2026121407
+const BUILD = 2026121511
 
 /** 出问题要留下痕迹：加载期的错误没人接，只能自己写文件 */
 function recordCrash(tag, e) {
@@ -185,9 +185,47 @@ function isActivityOpen(force) {
   return Math.abs(a.r - b.r) <= 14 && Math.abs(a.g - b.g) <= 14 && Math.abs(a.b - b.b) <= 14
 }
 
-/** NPC 对话弹着？能扫到「给我些任务」那条青色按钮带就算弹着 */
+/** NPC 对话弹着？能扫到「给我些任务」那条青色按钮带（且位置在预期带内）就算弹着 */
 function isTaskDialogUp(force) {
-  return !!eye.findTealBlock(16, config.points.acceptBtn[1], force)
+  const b = eye.findTealBlock(16, config.points.acceptBtn[1], force)
+  if (!b) return false
+  // 2026-12-15 14:34 实测：长安城场景里扫出过一闪而过的「成对青色块」（不是对话），
+  // 让 acceptTask 误以为对话弹了。加一道 y 窗口：真按钮实测 cy 595~660（基准 420~466），
+  // 预期 478 上下 ±130 基准像素，超出当没扫到。
+  const expectY = Math.round(config.points.acceptBtn[1] * eye.sy())
+  const yTol = Math.round(130 * eye.sy())
+  return Math.abs(b.cy - expectY) <= yTol
+}
+
+/**
+ * 正在战斗中？看顶部中间的「第 N 回合」回合牌（判据见 config.battleProbe）。
+ * 战斗时右侧任务栏会被整个藏起来，textSpanRel 读到 0，不拦就会把「任务栏被藏」
+ * 误判成「任务栏已空，打完了」，然后下一轮在寻路/战斗途中乱点「活动」。
+ */
+function isInBattle(force) {
+  const bp = config.battleProbe
+  if (force) eye.shot(true)
+  const w = eye.whiteInk(bp.region)
+  const d = eye.darkInk(bp.region, bp.darkMaxSum)
+  return w >= bp.whiteMin && d >= bp.darkMin
+}
+
+/**
+ * 在战斗里就等它打完（不点任何东西），返回是否已经脱离战斗。
+ * 上限 180s：战斗通常 30~60s，留够余量；超时返回 false 由调用方按失败处理。
+ */
+function waitOutBattle() {
+  if (!isInBattle()) return true
+  Log.i('当前在战斗中，等战斗结束再继续（期间不点任何东西）')
+  const end = Date.now() + 180000
+  while (running && Date.now() < end) {
+    sleep(3000)
+    if (!isInBattle()) {
+      Log.i('战斗结束，回到世界')
+      return true
+    }
+  }
+  return !isInBattle()
 }
 
 /* ---------------- 丰碑（第 10 环） ---------------- */
@@ -263,8 +301,10 @@ function pickXuanwu() {
   sleep(config.delays.stepGap)
   // 第三步：玄武堂卡片右侧的红色「参加」
   hand.tapPoint('joinBtn', '玄武堂参加')
-  // 点参加同样会触发客户端自动寻路（跑向玄武堂总管），同样不能被打断
-  hand.lockout(config.delays.walkQuiet)
+  // 点参加同样会触发客户端自动寻路（跑向玄武堂总管），同样不能被打断。
+  // 用户口径（2026-12-15）：参加触发自动寻路后，至少 10s 内不做任何不必要的点击。
+  // 这里用 walkQuiet(15s) 打底，再兜一个 10s 下限，保证任何配置下都不会少于 10s。
+  hand.lockout(Math.max(config.delays.walkQuiet, 10000))
   sleep(config.delays.uiSettle)
   return true
 }
@@ -272,45 +312,92 @@ function pickXuanwu() {
 /* ---------------- 第 3-4 步：等对话 → 给我些任务 ---------------- */
 
 function acceptTask() {
-  // 站在总管旁边时对话立刻弹出；在野外则是先寻路再弹，约 15s
-  if (!eye.waitCond(isTaskDialogUp, config.delays.dialogWait, 600)) {
-    Log.w('没等到「给我些任务」对话。若是身上已有未完成的玄武堂任务，点参加不会弹对话，')
-    Log.w('需要先手动把手上那环做完或取消；若屏幕上有浮层（侧边菜单等）也会点不出对话')
-    return false
-  }
-  // 对话框会漂，改成一屏一屏重新定位按钮，点完立刻复检
-  // 6 轮而不是 4 轮：点完参加要先等 15s 寻路保护，剩下的时间要够人从远处走到厢房
-  for (let i = 1; i <= 6 && running; i++) {
-    // 点完「参加」游戏就开始自动寻路，保护期内不能点任何地方。
-    // 这里先把保护期等过去再动手 —— 对话是 NPC 弹的，不会自己消失，等得起。
-    const left = hand.quietLeft()
+  // 站在总管旁边时对话立刻弹出；在野外则是先寻路再弹，约 15s。
+  //
+  // 等待窗口 = dialogWait(40s)，在这个窗口里【边等边找】：
+  //   - 上一版用 waitCond 等到了就进 6 次循环，但 6 次循环只花 6~7 秒，而且
+  //     2026-12-15 14:34 实测：长安城场景里扫出过一次一闪而过的假「成对青色块」，
+  //     waitCond 立刻返回 true；等 15s 寻路保护过去，真对话还没弹（人还在路上），
+  //     6 次全 null，最后居然还「先当接上了继续」—— 所以在窗口内持续轮询，不再限次数。
+  //   - 循环里不能用 const（Rhino 函数作用域只赋值一次），全部提前声明。
+  //   - 用户口径（2026-12-15）：点「参加」触发了自动寻路，至少 10s 内不做任何点击。
+  //     由 pickXuanwu 的 hand.lockout(walkQuiet=15s) 保证；这里只等 quietLeft。
+  const deadline = Date.now() + config.delays.dialogWait
+  const expectY = Math.round(config.points.acceptBtn[1] * eye.sy())
+  const yTol = Math.round(130 * eye.sy())
+  var left, btn, bx, by, con, clicked, offSaved
+  clicked = 0
+  offSaved = 0
+  while (running && Date.now() < deadline) {
+    left = hand.quietLeft()
     if (left > 0) {
       Log.i('寻路保护中，等 ' + Math.ceil(left / 1000) + 's 再点「给我些任务」')
       sleep(left + 200)
-    }
-    const btn = eye.findTealBlock(14, config.points.acceptBtn[1], true)
-    if (btn) {
-      Log.i('青色按钮 @' + btn.cx + ',' + btn.cy + '（宽 ' + (btn.x1 - btn.x0) + '，采样 ' + btn.n + '）')
-      hand.tap(btn.cx, btn.cy, '给我些任务')
-    } else {
-      // 扫不到就【什么都不点】。
-      // 以前这里退回固定点，那是噩梦：自动寻路途中固定点落在世界画面上，
-      // 一点就把寻路打断（实测 18:31，点完参加才 2 秒就误点了一次）。
-      Log.w('第 ' + i + ' 次没扫到成对按钮，稍等再看（不乱点）')
-      sleep(900)
       continue
     }
+    btn = eye.findTealBlock(14, config.points.acceptBtn[1], true)
+    if (btn && Math.abs(btn.cy - expectY) > yTol) {
+      // 2026-12-15 14:00 实测：扫到一条 cy=345 的「成对青色按钮」（正常在 655 附近），
+      // 点下去什么也没发生，却误报「任务接上了」并把后面的状态全带乱。
+      // 离预期太远就当没扫到：不点，只存一次图。
+      if (!offSaved) {
+        offSaved = 1
+        Log.w('扫到青色按钮 @' + btn.cx + ',' + btn.cy + '（宽 ' + (btn.x1 - btn.x0) + '，白字 ' + btn.w + '），离预期 y=' + expectY + ' 太远，不当对话按钮，不点')
+        saveShot('teal-offpos')
+      }
+      sleep(600)
+      continue
+    }
+    if (!btn) {
+      // 扫不到就【什么都不点】，等下一轮再看。
+      sleep(600)
+      continue
+    }
+    // 复确认：隔 220ms 再扫一次，位置基本不变才当真（挡住场景里一晃而过的假色块）
+    bx = btn.cx
+    by = btn.cy
+    sleep(220)
+    con = eye.findTealBlock(14, config.points.acceptBtn[1], true)
+    if (!con || Math.abs(con.cx - bx) > 60 || Math.abs(con.cy - by) > 60) {
+      Log.w('青色按钮位置不稳定（@' + bx + ',' + by + ' → ' + (con ? '@' + con.cx + ',' + con.cy : '没扫到') + '），先不点')
+      sleep(500)
+      continue
+    }
+    Log.i('青色按钮 @' + con.cx + ',' + con.cy + '（宽 ' + (con.x1 - con.x0) + '，采样 ' + con.n + '，白字 ' + con.w + '）')
+    hand.tap(con.cx, con.cy, '给我些任务')
+    clicked++
     sleep(1300)
     // 按钮带消失 = 点中了（剩下的是任务确认页）
     if (!isTaskDialogUp(true)) {
       Log.i('任务接上了')
       return true
     }
-    Log.w('点完对话还在（第 ' + i + ' 次）')
+    Log.w('点完对话还在（第 ' + clicked + ' 次）')
+    sleep(400)
   }
-  // 3 次还有青色残留：不再判失败——误判成失败会重跑整轮、白扣一次每日次数。
-  // 先继续，靠后面的日志核对；真没接上，下一轮也能自然恢复。
-  Log.e('「给我些任务」点了 3 次仍有青色残留，先当接上了继续，请核对日志')
+  if (!running) return false
+  saveShot('accept-timeout')
+  Log.w('等了 ' + Math.round(config.delays.dialogWait / 1000) + 's 没接上（点过 ' + clicked + ' 次；活动弹窗=' + safeActivityText() + '）')
+  if (clicked === 0) {
+    // 窗口里一次都没点到：要么对话没弹，要么扫描始终没认出它。
+    // 按 2026-12-15 14:22 截图量出的固定点补点一次，点完扫不到成对按钮就交给
+    // loop 的「任务栏里有没有任务」复核。
+    Log.w('按固定点补点一次「给我些任务」')
+    hand.tapPoint('acceptFixed', '给我些任务(固定点兜底)')
+    sleep(1500)
+    if (!isTaskDialogUp(true)) {
+      Log.i('固定点补点后扫不到成对按钮了，先按接上继续（由任务栏复核）')
+      return true
+    }
+    Log.w('固定点补点后仍扫到成对按钮；若是身上已有未完成的玄武堂任务，点参加不会弹对话，')
+    Log.w('需要先手动把手上那环做完或取消；若屏幕上有浮层（侧边菜单等）也会点不出对话')
+    saveShot('accept-fixed-fail')
+    return false
+  }
+  // 点过几次对话仍在：不再判失败——误判成失败会重跑整轮、白扣一次每日次数。
+  // 先继续，靠后面的日志与任务栏复核。
+  Log.e('点了 ' + clicked + ' 次「给我些任务」对话仍在，先当接上了继续，请核对日志')
+  saveShot('accept-stuck')
   return true
 }
 
@@ -361,6 +448,11 @@ function closeActivity() {
   return false
 }
 
+/** 活动弹窗开着没？只给日志用，不抛异常 */
+function safeActivityText() {
+  try { return isActivityOpen(false) ? '开' : '关' } catch (e) { return '未知' }
+}
+
 /** 把两个探针点的实时颜色写进日志，出问题时能直接看出判据错在哪（同帧取色） */
 function probeText() {
   const pts = config.probes.activityOpen
@@ -389,7 +481,8 @@ function saveShot(tag) {
     const p = ROOT + '/shots/' + tag + '-' + todayKey() + '-' + Date.now() + '.png'
     files.ensureDir(p)
     images.save(img, p)
-    try { img.recycle() } catch (e0) {}
+    // 不要 img.recycle()：captureScreen() 可能返回 ScreenCapturer 缓存里的同一个
+    // ImageWrapper，recycle 掉之后所有探针都会抛 image has been recycled。
     Log.i('画面已存 ' + p)
   } catch (e) {
     Log.w('存画面失败：' + e.message)
@@ -514,19 +607,39 @@ function waitBattle() {
   const end = Date.now() + config.delays.battleWait
   let quiet = 0
   let finished = false
+  let battleLogged = false
+  var sp, wbar, inB
   while (Date.now() < end && running) {
     sleep(3000)
+    // 战斗画面会把任务栏整个藏起来（textSpanRel 读到 0），必须先挡掉，
+    // 否则会把「正在打第 1 回合」误判成「任务栏已空」→ 寻路途中就点活动开下一轮。
+    inB = isInBattle()
+    if (inB) {
+      quiet = 0
+      if (!battleLogged) {
+        Log.i('检测到战斗中（顶部回合牌），等战斗结束再判本轮是否完成')
+        battleLogged = true
+      }
+      continue
+    }
     if (!questDone()) {
       quiet = 0
       continue
     }
     quiet++
     if (quiet >= 2) {
-      Log.i('任务栏已空，本轮打完了')
+      // 把当时的两个判据数一起写进日志 + 留一张图：
+      // 2026-12-15 14:00 出现过点完红字才 15s 就判「任务栏已空」，事后无从核对，
+      // 以后靠 round-done 截图和这里的数字就能看出是真打完还是任务栏被遮/被压。
+      sp = eye.textSpanRel(config.questArea, 4, config.questRowMin, config.questTextMargin)
+      try { wbar = eye.whiteInk(config.questBar) } catch (e0) { wbar = -1 }
+      Log.i('任务栏已空（文字跨度 ' + sp + 'px，白字占比 ' + (wbar < 0 ? '?' : wbar.toFixed(4)) + '），本轮打完了')
+      saveShot('round-done')
       finished = true
       break
     }
   }
+  if (!finished) saveShot('battle-timeout')
   sleep(config.delays.settleWait)
   return finished
 }
@@ -548,6 +661,8 @@ function recover() {
 function loop() {
   let fail = 0
   let capFix = 0
+  // 循环内不能 const（Rhino 函数作用域只赋值一次），quietLeft 放这里声明
+  let quietLeft
   while (running && done < config.dailyLimit) {
     Log.status('第 ' + (done + 1) + '/' + config.dailyLimit + ' 次进行中')
     Log.i('———— 第 ' + (done + 1) + ' 次开始 ————')
@@ -555,11 +670,14 @@ function loop() {
       ensureGame()
       // 寻路保护期内不做任何操作：点一下就会让正在跑的自动寻路作废。
       // 正常流程不会撞上（上一轮至少 40s），这里是给异常返回兜底。
-      const quietLeft = hand.quietLeft()
+      quietLeft = hand.quietLeft()
       if (quietLeft > 0) {
         Log.i('寻路保护中，等 ' + Math.ceil(quietLeft / 1000) + 's 再开新一轮')
         sleep(quietLeft + 200)
       }
+      // 战斗里不点任何东西：以前战斗时任务栏被藏住被误判成打完，下一轮直接在
+      // 战斗/寻路途中点「活动」，把角色自动寻路打断。现在先等战斗结束再继续。
+      if (!waitOutBattle()) throw new Error('战斗超过 180s 还没结束')
       // 身上已经挂着任务：这时再点「参加」不会给新任务，只会白跑一遍，
       // 表现出来就是「任务已经领了还在反复领」。正确处理是直接去把它做完。
       if (hasQuest()) {
@@ -584,7 +702,10 @@ function loop() {
       // 后面 waitBattle 会立刻判成「已打完」，等于白记一次完成。
       // 注意要给它几秒：接完任务后任务栏不是立刻刷新，实测延迟 1~3 秒，
       // 立刻检查会读到上一环残留的「打开活动看看吧」，误判成「没接上」（18:23 那轮）。
-      if (!eye.waitCond(hasQuest, 10000, 800)) throw new Error('任务栏里没有任务，这次没接上')
+      if (!eye.waitCond(hasQuest, 10000, 800)) {
+        saveShot('no-quest-after-accept')
+        throw new Error('任务栏里没有任务，这次没接上')
+      }
       if (!runRound()) throw new Error('本轮没等到任务结束')
 
       done++
@@ -677,8 +798,10 @@ function findOtherInstance() {
     // 拿不到自己的 id 就不做判断，宁可多跑一个实例也不能误杀自己
     if (mine === null) return null
     const all = engines.all()
+    // 循环里不能 const（Rhino 只赋值一次），提前声明
+    let e
     for (let i = 0; i < all.length; i++) {
-      const e = all[i]
+      e = all[i]
       if (e === me) continue
       let eid = null
       try { eid = e.getId() } catch (e1) { eid = null }

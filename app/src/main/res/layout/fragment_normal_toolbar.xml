@@ -7,7 +7,7 @@
     android:layout_gravity="center_vertical"
     android:orientation="horizontal">
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/edit"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -17,7 +17,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_edit" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/jump"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -27,7 +27,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_jump" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/debug"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -37,7 +37,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_debug" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/others"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -47,7 +47,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_others" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@id/action_log"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -57,7 +57,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_log" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/run"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -67,7 +67,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_run" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/undo"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -77,7 +77,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_undo" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/redo"
         android:layout_width="38dp"
         android:layout_height="match_parent"
@@ -87,7 +87,7 @@
         app:layout_constraintTop_toTopOf="parent"
         app:text="@string/text_redo" />
     
-    <org.autojs.autojs.ui.widget.ToolbarMenuItem
+    <com.charles.mini.ui.widget.ToolbarMenuItem
         android:id="@+id/save"
         android:layout_width="38dp"
         android:layout_height="match_parent"

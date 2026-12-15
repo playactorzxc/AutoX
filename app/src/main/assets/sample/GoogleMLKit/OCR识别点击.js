@@ -1,5 +1,5 @@
 //requestScreenCapture()
-var mainActivity = "org.autojs.autojs.ui.main.MainActivity"
+var mainActivity = "com.charles.mini.ui.main.MainActivity"
 if (currentActivity != mainActivity) {
     app.startActivity({
         packageName: "org.autojs.autoxjs.v6",

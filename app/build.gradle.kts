@@ -22,7 +22,8 @@ plugins {
 android {
     compileSdk = versions.compile
     defaultConfig {
-        applicationId = "org.autojs.autoxjs"
+        // 应用包名（装机标识）：2026-12-15 起改为 com.charles.mini
+        applicationId = "com.charles.mini"
         minSdk = versions.mini
         targetSdk = versions.target
         versionCode = versions.appVersionCode
@@ -32,7 +33,11 @@ android {
         buildConfigField("boolean", "isMarket", "false")
         javaCompileOptions {
             annotationProcessorOptions {
-                arguments["resourcePackageName"] = applicationId.toString()
+                // 必须指向 R 类所在包（= 下面的 namespace），不能用 applicationId：
+                // 2026-12-15 applicationId 改成 com.charles.mini 后两者不再相等，
+                // 用 applicationId 会让 AndroidAnnotations 在 kapt 阶段报
+                // 「The generated com.charles.mini.R class cannot be found」。
+                arguments["resourcePackageName"] = "org.autojs.autoxjs"
                 arguments["androidManifestFile"] = "$projectDir/src/main/AndroidManifest.xml"
             }
         }
@@ -108,7 +113,7 @@ android {
             manifestPlaceholders.putAll(mapOf("appName" to "@string/app_name"))
         }
         create("v6") {
-            applicationIdSuffix = ".v6"
+            // 不再拼 .v6 后缀：2026-12-15 用户要求渠道包直接叫 com.charles.mini
             versionCode = versions.devVersionCode
             versionName = versions.devVersionName
             buildConfigField("String", "CHANNEL", "\"v6\"")
@@ -230,8 +235,6 @@ dependencies {
     implementation("net.danlew:android.joda:2.10.14")
     // Tasker Plugin
     implementation("com.twofortyfouram:android-plugin-client-sdk-for-locale:4.0.3")
-    // Flurry
-    implementation("com.flurry.android:analytics:13.1.0@aar")
     // tencent
     implementation("com.tencent.bugly:crashreport:4.0.0")
     api("com.tencent.tbs:tbssdk:44181")

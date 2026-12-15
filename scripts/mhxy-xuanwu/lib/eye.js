@@ -15,10 +15,11 @@ const screen = { w: 0, h: 0, sx: 1, sy: 1 }
 function shot(force) {
   const now = Date.now()
   if (!force && frame && now - frameAt < 250) return frame
-  if (frame) {
-    try { frame.recycle() } catch (e) {}
-    frame = null
-  }
+  // 【绝对不要 recycle】AutoX 的 ScreenCapturer 内部缓存同一个 ImageWrapper，
+  // 把旧帧 recycle 掉之后，captureScreen() 再返回的就是那张废图，images.pixel() 会抛
+  // "image has been recycled"；而 waitCond 把异常吞成 false，伪装成「判据不成立」。
+  // 2026-12-15 玄武堂就是这么连挂两轮、还顶着「没等到对话」的假象的。
+  // 旧帧只丢引用，交给 GC。
   frame = captureScreen()
   if (!frame) throw new Error('截图返回空，检查截图权限或游戏是否在前台')
   frameAt = now
@@ -69,13 +70,16 @@ function ocr(region) {
   }
   const list = []
   const seen = {}
+  // Rhino 的 const 是函数作用域、只认第一次赋值：放在循环里会导致第 2 个结果起全部复用
+  // 第 1 条的文本/坐标（去重 key 也永远相同）。一律改成函数顶部声明 + 循环内赋值。
+  var it, b, text, item, key
   for (let i = 0; i < raw.length; i++) {
-    const it = raw[i]
-    const b = it.bounds
+    it = raw[i]
+    b = it.bounds
     if (!b) continue
-    const text = String(it.words || '').replace(/\s+/g, '')
+    text = String(it.words || '').replace(/\s+/g, '')
     if (!text) continue
-    const item = {
+    item = {
       text: text,
       conf: it.confidence,
       x: r[0] + b.left,
@@ -86,7 +90,7 @@ function ocr(region) {
     item.cx = item.x + Math.round(item.w / 2)
     item.cy = item.y + Math.round(item.h / 2)
     // paddle 有时会对同一位置吐出重复结果，去个重
-    const key = text + '@' + item.x + ',' + item.y
+    key = text + '@' + item.x + ',' + item.y
     if (seen[key]) continue
     seen[key] = 1
     list.push(item)
@@ -119,8 +123,10 @@ function findText(region, patterns) {
 function waitText(region, patterns, timeout, interval) {
   const end = Date.now() + (timeout || 5000)
   const gap = interval || 800
+  // 循环里的 const 在 Rhino 只赋值一次：第 1 次没等到，r 就永远是 null
+  var r
   do {
-    const r = findText(region, patterns)
+    r = findText(region, patterns)
     if (r) return r
     sleep(gap)
   } while (Date.now() < end)
@@ -145,14 +151,15 @@ function redRatio(x, y, w, h) {
   const stepY = Math.max(2, Math.round(4 * screen.sy))
   let sampled = 0
   let red = 0
-  for (let yy = y + 2; yy < y + h - 1; yy += stepY) {
-    for (let xx = x + 2; xx < x + w - 1; xx += stepX) {
-      const c = images.pixel(img, xx, yy)
+  var xx, yy, c, cr, cg, cb
+  for (yy = y + 2; yy < y + h - 1; yy += stepY) {
+    for (xx = x + 2; xx < x + w - 1; xx += stepX) {
+      c = images.pixel(img, xx, yy)
       sampled++
-      const r = (c >> 16) & 0xff
-      const g = (c >> 8) & 0xff
-      const b = c & 0xff
-      if (r >= 150 && g <= 110 && b <= 110 && r - g >= 60) red++
+      cr = (c >> 16) & 0xff
+      cg = (c >> 8) & 0xff
+      cb = c & 0xff
+      if (cr >= 150 && cg <= 110 && cb <= 110 && cr - cg >= 60) red++
     }
   }
   return sampled ? red / sampled : 0
@@ -172,12 +179,13 @@ function colorInk(region) {
   const step = Math.max(2, Math.round(2 * screen.sx))
   let sampled = 0
   let ink = 0
-  for (let y = r[1]; y < r[1] + r[3]; y += step) {
-    for (let x = r[0]; x < r[0] + r[2]; x += step) {
-      const c = images.pixel(img, x, y)
-      const rr = (c >> 16) & 0xff
-      const gg = (c >> 8) & 0xff
-      const bb = c & 0xff
+  var y, x, c, rr, gg, bb
+  for (y = r[1]; y < r[1] + r[3]; y += step) {
+    for (x = r[0]; x < r[0] + r[2]; x += step) {
+      c = images.pixel(img, x, y)
+      rr = (c >> 16) & 0xff
+      gg = (c >> 8) & 0xff
+      bb = c & 0xff
       sampled++
       if ((gg - rr >= 30 && gg - bb >= 20 && gg >= 120) ||
           (rr - gg >= 50 && rr >= 130)) ink++
@@ -192,8 +200,9 @@ function colorInk(region) {
  */
 function findRedLine(region) {
   const list = ocr(region)
+  var it
   for (let i = 0; i < list.length; i++) {
-    const it = list[i]
+    it = list[i]
     if (it.w < 40 * screen.sx) continue
     if (redRatio(it.x, it.y, it.w, it.h) >= config.redRatioMin) return it
   }
@@ -207,15 +216,16 @@ function findRedBand(region) {
   const stepY = Math.max(2, Math.round(3 * screen.sy))
   const bandH = Math.max(10, Math.round(18 * screen.sy))
   const minRed = 12
-  for (let y0 = r[1]; y0 + bandH <= r[1] + r[3]; y0 += Math.round(bandH / 2)) {
+  var y0, yy, xx, c, rr, gg, bb
+  for (y0 = r[1]; y0 + bandH <= r[1] + r[3]; y0 += Math.round(bandH / 2)) {
     let cnt = 0
     let sumX = 0
-    for (let yy = y0; yy < y0 + bandH; yy += stepY) {
-      for (let xx = r[0]; xx < r[0] + r[2]; xx += stepX) {
-        const c = images.pixel(img, xx, yy)
-        const rr = (c >> 16) & 0xff
-        const gg = (c >> 8) & 0xff
-        const bb = c & 0xff
+    for (yy = y0; yy < y0 + bandH; yy += stepY) {
+      for (xx = r[0]; xx < r[0] + r[2]; xx += stepX) {
+        c = images.pixel(img, xx, yy)
+        rr = (c >> 16) & 0xff
+        gg = (c >> 8) & 0xff
+        bb = c & 0xff
         if (rr >= 150 && gg <= 110 && bb <= 110 && rr - gg >= 60) {
           cnt++
           sumX += xx
@@ -233,8 +243,9 @@ function findRedBand(region) {
 function waitRedLine(region, timeout, interval) {
   const end = Date.now() + (timeout || 10000)
   const gap = interval || 1200
+  var r
   do {
-    const r = findRedLine(region)
+    r = findRedLine(region)
     if (r) return r
     sleep(gap)
   } while (Date.now() < end)
@@ -259,10 +270,13 @@ function rgbAt(bp, force) {
 function rgbSample(basePoints, force) {
   const img = shot(!!force)
   const out = []
+  // 这里原来在循环里 const x/y/c：Rhino 下从第 2 个点起读的还是第 1 个点的坐标，
+  // 「同帧多点」直接失效。必须函数顶部声明。
+  var x, y, c
   for (let i = 0; i < basePoints.length; i++) {
-    const x = Math.round(basePoints[i][0] * screen.sx)
-    const y = Math.round(basePoints[i][1] * screen.sy)
-    const c = images.pixel(img, x, y)
+    x = Math.round(basePoints[i][0] * screen.sx)
+    y = Math.round(basePoints[i][1] * screen.sy)
+    c = images.pixel(img, x, y)
     out.push({ r: (c >> 16) & 0xff, g: (c >> 8) & 0xff, b: c & 0xff })
   }
   return out
@@ -357,17 +371,7 @@ function findTealBlock(stepBase, hintBaseY, force) {
     if (span < minRowSpan) continue
     // 按钮是整块纯色，密度低的一段多半是场景贴图
     if (bestN * step < span * config.tealDensity) continue
-    // 顺手数一下这段里的白字像素：真按钮上压着「给我些任务」这样的白字，
-    // 场景里的青色贴图不会有成片白色。
-    whiteN = 0
-    for (x = bestS; x <= bestE; x += step) {
-      c = images.pixel(img, x, y)
-      rr = (c >> 16) & 0xff
-      gg = (c >> 8) & 0xff
-      bb = c & 0xff
-      if (rr >= 200 && gg >= 200 && bb >= 200) whiteN++
-    }
-    rows.push({ y: y, n: bestN, minX: bestS, maxX: bestE, white: whiteN })
+    rows.push({ y: y, n: bestN, minX: bestS, maxX: bestE })
   }
   if (!rows.length) return null
 
@@ -379,27 +383,33 @@ function findTealBlock(stepBase, hintBaseY, force) {
       cur.y1 = row.y
       cur.n += row.n
       cur.rows++
-      cur.white += row.white
       // 横向范围取整条带的并集：文字把某一行截短也不影响最终宽度和中心点
       if (row.minX < cur.bx0) cur.bx0 = row.minX
       if (row.maxX > cur.bx1) cur.bx1 = row.maxX
       if (row.n > cur.bestN) cur.bestN = row.n
     } else {
       cur = { y0: row.y, y1: row.y, n: row.n, rows: 1, bestN: row.n,
-        bx0: row.minX, bx1: row.maxX, white: row.white }
+        bx0: row.minX, bx1: row.maxX }
       bands.push(cur)
     }
   }
 
-  // 3) 只留够高、宽度在区间内、并且里面真有白字的带
+  // 3) 只留够高、宽度在区间内、并且里面真有白字的带。
+  //
+  // 【白字必须细采样再数】原来在逐行扫描时顺手按 step(≈20px) 数白点：
+  // 字的笔画才 4~6px 宽，隔 20px 采一次基本打不中，白点数全靠运气。
+  // 2026-12-15 14:22 实测真对话：上条「给我些任务」白字占比 0.050、
+  // 下条「我要取消任务」细采样 0.089，但旧算法只数到 0.0119 —— 刚好低于
+  // 0.012 阈值把下条丢掉 → 成不了对 → 整屏返回 null → 日志「没等到对话」。
+  // 现在统一按 band 的包围盒用 3px 基准步长细采样，两个真按钮都稳定在 5%~9%。
   for (i = 0; i < bands.length; i++) {
     band = bands[i]
     if (band.rows < config.tealMinRows) continue
     ww = band.bx1 - band.bx0
     if (ww < minSpan) continue
     if (ww > maxSpan) continue
-    cells = (Math.round(ww / step) + 1) * band.rows
-    if (cells > 0 && (band.white / cells) < config.tealWhiteMin) continue
+    band.whiteRatio = whiteRatioIn(img, band.bx0, band.y0, band.bx1, band.y1)
+    if (band.whiteRatio < config.tealWhiteMin) continue
     good.push(band)
   }
   if (!good.length) return null
@@ -447,11 +457,31 @@ function findTealBlock(stepBase, hintBaseY, force) {
     cx: Math.round((pick.bx0 + pick.bx1) / 2),
     cy: Math.round((pick.y0 + pick.y1) / 2),
     n: pick.bestN,
+    w: Math.round(pick.whiteRatio * 1000) / 1000,
     x0: pick.bx0,
     x1: pick.bx1,
     y0: pick.y0,
     y1: pick.y1
   }
+}
+
+/**
+ * 小范围细采样白字占比（给 findTealBlock 判「按钮上压着白字」用）。
+ * 步长固定 3 基准像素（实机约 4px），字的笔画至少能采到几次，不会像粗采样那样靠运气。
+ */
+function whiteRatioIn(img, x0, y0, x1, y1) {
+  var stepW = Math.max(2, Math.round(3 * screen.sx))
+  var xx, yy, c, n, w
+  n = 0
+  w = 0
+  for (yy = y0; yy <= y1; yy += stepW) {
+    for (xx = x0; xx <= x1; xx += stepW) {
+      c = images.pixel(img, xx, yy)
+      if (((c >> 16) & 0xff) >= 200 && ((c >> 8) & 0xff) >= 200 && (c & 0xff) >= 200) w++
+      n++
+    }
+  }
+  return n ? w / n : 0
 }
 
 /**
@@ -468,17 +498,40 @@ function whiteInk(region) {
   const step = Math.max(2, Math.round(2 * screen.sx))
   let sampled = 0
   let white = 0
-  for (let y = r[1]; y < r[1] + r[3]; y += step) {
-    for (let x = r[0]; x < r[0] + r[2]; x += step) {
-      const c = images.pixel(img, x, y)
-      const rr = (c >> 16) & 0xff
-      const gg = (c >> 8) & 0xff
-      const bb = c & 0xff
+  var y, x, c, rr, gg, bb
+  for (y = r[1]; y < r[1] + r[3]; y += step) {
+    for (x = r[0]; x < r[0] + r[2]; x += step) {
+      c = images.pixel(img, x, y)
+      rr = (c >> 16) & 0xff
+      gg = (c >> 8) & 0xff
+      bb = c & 0xff
       sampled++
       if (rr >= 200 && gg >= 200 && bb >= 200) white++
     }
   }
   return sampled ? white / sampled : 0
+}
+
+/**
+ * 区域内「暗像素」占比：亮度和 ≤ maxSum 的采样点比例。
+ * 给战斗判据用（顶部回合牌底色实机和约 129，白字和约 700，分得很开）。
+ */
+function darkInk(region, maxSum) {
+  const r = toScreen(region)
+  const img = shot(false)
+  const step = Math.max(2, Math.round(2 * screen.sx))
+  const lim = (maxSum === undefined || maxSum === null) ? 150 : maxSum
+  var y, x, c, n, dark
+  n = 0
+  dark = 0
+  for (y = r[1]; y < r[1] + r[3]; y += step) {
+    for (x = r[0]; x < r[0] + r[2]; x += step) {
+      c = images.pixel(img, x, y)
+      n++
+      if (((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff) <= lim) dark++
+    }
+  }
+  return n ? dark / n : 0
 }
 
 /**
@@ -576,10 +629,10 @@ function textSpanRel(region, stepBase, minPerRow, margin) {
 }
 
 function release() {
-  if (frame) {
-    try { frame.recycle() } catch (e) {}
-    frame = null
-  }
+  // 只丢引用，绝不能 recycle —— 这张图是 ScreenCapturer 缓存里的那一张，
+  // recycle 会把刚重建好的截图通道也一起毒死（表现为「重建后立刻又 recycled」）。
+  frame = null
+  frameAt = 0
 }
 
 module.exports = {
@@ -596,6 +649,7 @@ module.exports = {
   redRatio: redRatio,
   colorInk: colorInk,
   whiteInk: whiteInk,
+  darkInk: darkInk,
   textSpan: textSpan,
   textSpanRel: textSpanRel,
   rgbAt: rgbAt,
