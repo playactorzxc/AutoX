@@ -1,0 +1,13 @@
+{
+  "name": "梦幻封妖",
+  "packageName": "org.autojs.mhxy.fengyao",
+  "versionCode": 1,
+  "versionName": "0.1.0",
+  "mainScript": "main.js",
+  "icon": null,
+  "scripts": {},
+  "assets": [],
+  "launchConfig": {
+    "hideLogs": false
+  }
+}
