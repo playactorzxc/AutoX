@@ -31,6 +31,15 @@ function quietLeft() {
   return Math.max(0, quietUntil - Date.now())
 }
 
+/**
+ * 提前解除寻路保护（2026-12-25 加，给「摄妖香」过期弹窗点「使用」用）。
+ * 弹窗是 UI 层，点它自己的「使用」按钮不会当点到地面打断寻路；
+ * 调用方点完按原截止时间把剩余保护还回去（见 main.js handleIncensePopup）。
+ */
+function clearLockout() {
+  quietUntil = 0
+}
+
 function tap(x, y, why) {
   const px = Math.round(x)
   const py = Math.round(y)
@@ -77,5 +86,6 @@ module.exports = {
   tapTwice: tapTwice,
   lockout: lockout,
   quietLeft: quietLeft,
+  clearLockout: clearLockout,
   rand: rand
 }

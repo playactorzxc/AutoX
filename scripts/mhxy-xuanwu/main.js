@@ -13,6 +13,14 @@
  *
  * 为什么不用 OCR：实机验证 paddle 在 execScriptFile 起的引擎里读不出任何文字，
  * 而按钮位置固定，所以改成「固定点 + 颜色探针」，状态判断靠像素颜色，快且稳。
+ *
+ * 摄妖香过期弹窗（用户 2026-12-25 要求：遇到摄妖香弹窗点「使用」）：
+ *   右下角淡紫面版（标题「摄妖香」+ 香炉 + 红色「使用」按钮 + 右上角 ✕）会盖住任务栏下方/场景；
+ *   判据 = config.incense 三组探针同帧投票（红「使用」5 点 ≥4 + 淡紫底 5 点 ≥4 + ✕ 深蓝 3 点 ≥1），
+ *   命中就点红「使用」按钮基准 (1744,712)，等 0.9s 复核消失；连点 4 次还在改点 ✕ 兜底。
+ *   因为玄武堂经常在自动寻路保护期内（lockout），点之前临时解除、点完按原截止时间还回去。
+ *   插入点：waitOutBattle 循环、acceptTask 等对话循环、waitBattle 循环、tapStele 等寻路分片循环、
+ *   主循环开头、兜底 recover。
  */
 
 const ROOT = '/sdcard/脚本/mhxy-xuanwu'
@@ -23,7 +31,7 @@ const CRASH = ROOT + '/shots/crash.log'
  * 启动日志第一行会打出来，用来确认设备上跑的到底是哪一版 ——
  * adb push 只换文件，正在跑的实例用的是内存里的旧代码，必须重新点运行才会加载新的。
  */
-const BUILD = 2026121514
+const BUILD = 2026122213
 
 /** 出问题要留下痕迹：加载期的错误没人接，只能自己写文件 */
 function recordCrash(tag, e) {
@@ -206,11 +214,13 @@ function isActivityOpen(force) {
 function isTaskDialogUp(force) {
   const b = eye.findTealBlock(16, config.points.acceptBtn[1], force)
   if (!b) return false
-  // 2026-12-15 14:34 实测：长安城场景里扫出过一闪而过的「成对青色块」（不是对话），
-  // 让 acceptTask 误以为对话弹了。加一道 y 窗口：真按钮实测 cy 595~660（基准 420~466），
-  // 预期 478 上下 ±130 基准像素，超出当没扫到。
-  const expectY = Math.round(config.points.acceptBtn[1] * eye.sy())
-  const yTol = Math.round(130 * eye.sy())
+  // 只认玄武堂总管对话的「给我些任务」：2026-12-22 早 10 轮实测它恒在实机 y=655（基准 462）。
+  // 2026-12-15 14:34 的旧窗口是 acceptBtn(478) ±130 基准 px，范围太大 —— 2026-12-22 查实
+  // 它把寻路途中「帮派接引人」的过路弹窗（实机 y=595，白字 0.037）也算成了对话弹着，
+  // 点击后对话一关就误报「任务接上了」，任务其实没接上。现在收成 acceptFixed ± acceptStrictY
+  // （±30 基准 px ≈ ±42 实机 px → 613~697），过大偏差当没扫到。
+  const expectY = Math.round(config.points.acceptFixed[1] * eye.sy())
+  const yTol = Math.round(config.acceptStrictY * eye.sy())
   return Math.abs(b.cy - expectY) <= yTol
 }
 
@@ -227,6 +237,88 @@ function isInBattle(force) {
   return w >= bp.whiteMin && d >= bp.darkMin
 }
 
+/* ---------------- 摄妖香过期弹窗（用户 2026-12-25：遇到弹窗点「使用」） ---------------- */
+
+let incenseTries = 0   // 当前这个弹窗已连续点了多少次（消失后清零；≥5 改点弹窗 ✕）
+let incenseTapAt = 0   // 上次点弹窗的时间（节流 1.5s，防每帧狂点）
+let incenseDone = 0    // 本次运行累计点掉弹窗次数（日志用）
+
+/** 红「使用」按钮：ca6 实测 (210,71,74)/(215,81,88)/(214,82,90)；ca7 无弹窗帧最多 1 点过线 */
+function isIncenseRed(c) {
+  return c.r >= 170 && c.g <= 120 && c.b <= 120 && (c.r - c.g) >= 80
+}
+
+/** 淡紫面板底：ca6 实测 (188~200, 200~212, 237~244)，b-r ≥ 37；ca7 0 点 */
+function isIncenseBg(c) {
+  return c.r >= 170 && c.g >= 185 && c.b >= 215 && (c.b - c.r) >= 25
+}
+
+/** 弹窗右上角 ✕ 的深蓝字形：ca6 实测 (34,58,138)/(42,65,143)/(76,96,159)；ca7 0 点 */
+function isIncenseX(c) {
+  return c.r <= 80 && c.g <= 100 && c.b >= 100 && (c.b - c.r) >= 60
+}
+
+/**
+ * 右下角「摄妖香」过期弹窗开着？三组探针同一帧投票（点位与阈值见 config.incense）：
+ * 红「使用」按钮 ≥4/5 且 淡紫面板底 ≥4/5 且 ✕ 深蓝 ≥1/3。
+ * 离线复算工作区约 400 张 2720x1260 历史帧（含战斗/对话/地图/面板/各种弹窗）：0 误报。
+ */
+function isIncensePopup(force) {
+  const ic = config.incense
+  const cr = eye.rgbSample(ic.red, !!force)
+  let i, n = 0
+  for (i = 0; i < cr.length; i++) if (isIncenseRed(cr[i])) n++
+  if (n < ic.redMin) return false
+  const cb = eye.rgbSample(ic.bg, false)
+  n = 0
+  for (i = 0; i < cb.length; i++) if (isIncenseBg(cb[i])) n++
+  if (n < ic.bgMin) return false
+  const cx = eye.rgbSample(ic.xMark, false)
+  n = 0
+  for (i = 0; i < cx.length; i++) if (isIncenseX(cx[i])) n++
+  return n >= ic.xMin
+}
+
+/**
+ * 点掉右下角「摄妖香」过期弹窗：点红色「使用」按钮 (1744,712)，等 0.9s 复核消失。
+ * 连续点了 4 次还在（正常不会发生）第 5 次起改点弹窗右上角 ✕ 兜底；超过 6 次退避 3s。
+ * 玄武堂常处于自动寻路保护期（lockout）：这里临时解除 → 点 → 按原截止时间还回去，
+ * 因为点的是弹窗自己的 UI 按钮，不算点到地面打断寻路。
+ * 返回 true = 弹窗确实关掉了；false = 还在 / 被 1.5s 节流拦住（调用方睡一会儿再判断）。
+ */
+function handleIncensePopup(tag) {
+  const now = Date.now()
+  if (now - incenseTapAt < 1500) return false
+  incenseTapAt = now
+  incenseTries++
+  if (incenseTries > 6) {
+    Log.w('「摄妖香」弹窗已点 ' + incenseTries + ' 次仍不消失，先退避 3s 再看')
+    sleep(3000)
+    incenseTapAt = Date.now()
+    return false
+  }
+  const useClose = incenseTries >= 5
+  const pt = useClose ? config.points.incenseCloseX : config.points.incenseUse
+  const px = Math.round(pt[0] * eye.sx())
+  const py = Math.round(pt[1] * eye.sy())
+  Log.i((tag ? tag + '：' : '') + '发现右下角「摄妖香」过期弹窗（红使用/淡紫底/✕ 探针命中），点' +
+    (useClose ? '弹窗 ✕' : '「使用」') + '（第 ' + incenseTries + ' 次）')
+  const quietUntil = Date.now() + hand.quietLeft()
+  hand.clearLockout()
+  hand.tap(px, py, useClose ? '摄妖香弹窗-关闭✕' : '摄妖香弹窗-使用')
+  if (quietUntil > Date.now()) hand.lockout(quietUntil - Date.now())
+  sleep(900)
+  if (!isIncensePopup(true)) {
+    if (!useClose) incenseDone++
+    Log.i('「摄妖香」弹窗已关闭' + (useClose ? '（点 ✕ 关掉）' :
+      '（已点「使用」，本次运行累计 ' + incenseDone + ' 次）'))
+    incenseTries = 0
+    return true
+  }
+  Log.w('点完「摄妖香」弹窗还在（已试 ' + incenseTries + ' 次），稍后重试')
+  return false
+}
+
 /**
  * 在战斗里就等它打完（不点任何东西），返回是否已经脱离战斗。
  * 上限 180s：战斗通常 30~60s，留够余量；超时返回 false 由调用方按失败处理。
@@ -237,6 +329,11 @@ function waitOutBattle() {
   const end = Date.now() + 180000
   while (running && Date.now() < end) {
     sleep(3000)
+    if (isIncensePopup(true)) {
+      // 战斗期间唯一允许碰的：摄妖香过期弹窗点「使用」（弹窗是 UI 层，不影响自动战斗）
+      handleIncensePopup('战斗中')
+      continue
+    }
     if (!isInBattle()) {
       Log.i('战斗结束，回到世界')
       return true
@@ -347,16 +444,27 @@ function acceptTask() {
   //   - 用户口径（2026-12-15）：点「参加」触发了自动寻路，至少 10s 内不做任何点击。
   //     由 pickXuanwu 的 hand.lockout(walkQuiet=15s) 保证；这里只等 quietLeft。
   const deadline = Date.now() + config.delays.dialogWait
-  const expectY = Math.round(config.points.acceptBtn[1] * eye.sy())
+  // expectY = 真·玄武堂总管「给我些任务」按钮中心（实测恒 655）；yTol 是旧的宽松窗口（只用来挡
+  // 离得离谱的假青色块，如 345），strictY 才是「算不算总管对话」的严格窗口（2026-12-22 加）。
+  const expectY = Math.round(config.points.acceptFixed[1] * eye.sy())
   const yTol = Math.round(130 * eye.sy())
-  var left, btn, bx, by, con, clicked, offSaved
+  const strictY = Math.round(config.acceptStrictY * eye.sy())
+  // 连续两帧复确认的位置稳定容差（基准 px → 实机 px），旧值写死 60 实机 px 太松
+  const stabX = Math.max(1, Math.round(config.tealStableTol * eye.sx()))
+  const stabY = Math.max(1, Math.round(config.tealStableTol * eye.sy()))
+  var left, btn, bx, by, con, clicked, offSaved, passSaved
   clicked = 0
   offSaved = 0
+  passSaved = 0
   while (running && Date.now() < deadline) {
     left = hand.quietLeft()
     if (left > 0) {
       Log.i('寻路保护中，等 ' + Math.ceil(left / 1000) + 's 再点「给我些任务」')
       sleep(left + 200)
+      continue
+    }
+    if (isIncensePopup(true)) {
+      if (!handleIncensePopup('等任务对话时')) sleep(400)
       continue
     }
     btn = eye.findTealBlock(14, config.points.acceptBtn[1], true)
@@ -377,14 +485,34 @@ function acceptTask() {
       sleep(600)
       continue
     }
-    // 复确认：隔 220ms 再扫一次，位置基本不变才当真（挡住场景里一晃而过的假色块）
+    // 复确认：隔 220ms 再扫一次，位置基本不变才当真（挡住场景里一晃而过的假色块 /
+    // 正在滑动动画里的按钮带）。2026-12-22：容差从写死的 60 实机 px 收紧到
+    // config.tealStableTol（12 基准 px ≈ 17 实机 px）。
     bx = btn.cx
     by = btn.cy
     sleep(220)
     con = eye.findTealBlock(14, config.points.acceptBtn[1], true)
-    if (!con || Math.abs(con.cx - bx) > 60 || Math.abs(con.cy - by) > 60) {
+    if (!con || Math.abs(con.cx - bx) > stabX || Math.abs(con.cy - by) > stabY) {
       Log.w('青色按钮位置不稳定（@' + bx + ',' + by + ' → ' + (con ? '@' + con.cx + ',' + con.cy : '没扫到') + '），先不点')
       sleep(500)
+      continue
+    }
+    // 过路弹窗判据（2026-12-22）：不在总管对话严格窗口里的青色带 = 自动寻路途中
+    // 「帮派接引人」之类路人的弹窗（实测实机 y=595、白字 0.037；真按钮恒 y=655、白字 0.06）。
+    // 绝不能当「给我些任务」点：点下去弹窗被关，会被误判成「任务接上了」，其实任务没接上。
+    // 用户口径：要么不点（默认），要么点它正中（按口径＝点「我要回帮派」，config.passbyTap 打开才点）。
+    if (Math.abs(con.cy - expectY) > strictY) {
+      if (!passSaved) {
+        passSaved = 1
+        Log.w('扫到青色按钮 @' + con.cx + ',' + con.cy + '（宽 ' + (con.x1 - con.x0) + '，白字 ' + con.w + '），不在总管对话窗口 y=' + expectY + '±' + strictY + ' 内：判为寻路途中「帮派接引人」的过路弹窗，' + (config.passbyTap ? '点它正中（＝我要回帮派）' : '不点，继续等「给我些任务」'))
+        saveShot('passby-dialog')
+      }
+      if (config.passbyTap) {
+        hand.tap(con.cx, con.cy, '过路弹窗(我要回帮派)')
+        sleep(1500)
+      } else {
+        sleep(600)
+      }
       continue
     }
     Log.i('青色按钮 @' + con.cx + ',' + con.cy + '（宽 ' + (con.x1 - con.x0) + '，采样 ' + con.n + '，白字 ' + con.w + '）')
@@ -403,6 +531,12 @@ function acceptTask() {
   saveShot('accept-timeout')
   Log.w('等了 ' + Math.round(config.delays.dialogWait / 1000) + 's 没接上（点过 ' + clicked + ' 次；活动弹窗=' + safeActivityText() + '）')
   if (clicked === 0) {
+    if (passSaved) {
+      // 2026-12-22：这 40s 里只扫到过「帮派接引人」过路弹窗（没点它），真正的总管对话一直没出现。
+      // 这时固定点盲点一下可能落在过路弹窗未知的选项上，不冒险；直接记失败，交给 loop 重试。
+      Log.w('窗口内只见过过路弹窗（passby-dialog 那张图），没等到真正的总管对话；不做固定点盲点，按没接上处理')
+      return false
+    }
     // 窗口里一次都没点到：要么对话没弹，要么扫描始终没认出它。
     // 按 2026-12-15 14:22 截图量出的固定点补点一次，点完扫不到成对按钮就交给
     // loop 的「任务栏里有没有任务」复核。
@@ -544,7 +678,13 @@ function saveShot(tag) {
  */
 function tapStele(tag, waitMs) {
   Log.i('第 ' + config.dailyLimit + ' 环：等寻路到碑前（' + Math.round(waitMs / 1000) + 's）')
-  sleep(waitMs)
+  // 以前是 sleep(waitMs) 一觉睡到底；2026-12-25 改成 1s 一片的等待，
+  // 中途好处理「摄妖香」过期弹窗（点它的「使用」按钮，不算点到地面，不会打断寻路）
+  const waitEnd = Date.now() + waitMs
+  while (running && Date.now() < waitEnd) {
+    sleep(Math.min(1000, Math.max(0, waitEnd - Date.now())))
+    if (isIncensePopup(false)) handleIncensePopup('等寻路到碑前')
+  }
   saveShot(tag)
   hand.tapPoint('stele', '点面前的丰碑')
   sleep(2500)
@@ -646,6 +786,11 @@ function waitBattle() {
   var hr, inB
   while (Date.now() < end && running) {
     sleep(3000)
+    // 等本轮结束期间（自动寻路/自动战斗中）只碰「摄妖香」过期弹窗的「使用」按钮
+    if (isIncensePopup(true)) {
+      handleIncensePopup('等本轮结束时')
+      continue
+    }
     // 战斗画面会把任务栏整个藏起来（读不到提示行），必须先挡掉，
     // 否则旧判据在战斗第 1 回合就判过「任务栏已空」→ 寻路途中就点活动开下一轮。
     // 新判据（提示行）在藏起来时本来就返回 false，这里再挡一层更稳。
@@ -683,6 +828,10 @@ function waitBattle() {
 
 function recover() {
   try {
+    if (isIncensePopup(true)) {
+      Log.w('兜底：右下角有「摄妖香」过期弹窗，点「使用」')
+      handleIncensePopup('兜底')
+    }
     if (isTaskDialogUp()) hand.tapPoint('dialogCloseX', '关对话')
     // 不再只盲点一下 activityCloseX：活动弹窗可能还叠着「推送设置」子窗口（'sub'），
     // 统一交给 closeActivity 按三态处理（该点哪个 ✕ 点哪个，关不掉会留 close-fail 图）。
@@ -714,6 +863,8 @@ function loop() {
         Log.i('寻路保护中，等 ' + Math.ceil(quietLeft / 1000) + 's 再开新一轮')
         sleep(quietLeft + 200)
       }
+      // 右下角「摄妖香」过期弹窗（用户 2026-12-25）：先点「使用」关掉，免得挡住后面的判据
+      if (isIncensePopup(true)) handleIncensePopup('主循环开头')
       // 战斗里不点任何东西：以前战斗时任务栏被藏住被误判成打完，下一轮直接在
       // 战斗/寻路途中点「活动」，把角色自动寻路打断。现在先等战斗结束再继续。
       if (!waitOutBattle()) throw new Error('战斗超过 180s 还没结束')
@@ -834,29 +985,32 @@ function finish() {
  * 找本项目里其它还在跑的脚本实例。
  * 两个实例同时跑会互相抢点击：一个刚关掉每日活动弹窗，另一个又点「参加」把它打开，
  * 表现为「弹窗总是关不掉」「计数忽前忽后」「前台一会儿是游戏一会儿是微信」。
+ *
+ * 注意：AutoX 的 engines.all() 每次都会把引擎重新包一层 NativeJavaObject，
+ * 所以 `e === engines.myEngine()` 永远不成立，必须用 String(getId()) 比字符串来排除自己。
+ * 另外旧实例可能残留成僵尸（例如上一次截图授权框一直没人点，引擎卡在申请里没销毁），
+ * 所以不能只报告不处理：调用方要用 forceStop() 把旧实例停掉再继续，而不是自己退出。
  */
 function findOtherInstance() {
   try {
     const me = engines.myEngine()
     let mine = null
-    try { mine = me.getId() } catch (e0) { mine = null }
+    try { mine = String(me.getId()) } catch (e0) { mine = null }
     // 拿不到自己的 id 就不做判断，宁可多跑一个实例也不能误杀自己
     if (mine === null) return null
     const all = engines.all()
-    // 循环里不能 const（Rhino 只赋值一次），提前声明
-    let e
+    // 循环里不能 const（Rhino 只赋值一次）
     for (let i = 0; i < all.length; i++) {
-      e = all[i]
-      if (e === me) continue
+      let e = all[i]
       let eid = null
-      try { eid = e.getId() } catch (e1) { eid = null }
+      try { eid = String(e.getId()) } catch (e1) { eid = null }
       if (eid !== null && eid === mine) continue
       let src = ''
       try { src = String(e.getSource()) } catch (e1) { src = '' }
       // tools/run.js 只是把 main.js require 进来的诊断启动器，它的路径里同样含
       // mhxy-xuanwu，直接按路径匹配会把自己人当成「另一个实例」误杀掉（18:29 实测）。
       if (src.indexOf('/tools/run.js') >= 0) continue
-      if (src.indexOf('mhxy-xuanwu') >= 0) return src
+      if (src.indexOf('mhxy-xuanwu') >= 0) return { src: src, id: eid, engine: e }
     }
   } catch (e) {}
   return null
@@ -931,17 +1085,31 @@ function isCaptureError(e) {
 function main() {
   Log.init()
   Log.i('玄武堂脚本启动 build=' + BUILD + '，dryRun=' + config.dryRun)
-  Log.i('关键参数：寻路保护=参加' + (config.delays.walkQuiet / 1000) + 's/任务栏' + (config.delays.walkQuietQuest / 1000) + 's，按钮白字下限=' + config.tealWhiteMin)
+  Log.i('关键参数：寻路保护=参加' + (config.delays.walkQuiet / 1000) + 's/任务栏' + (config.delays.walkQuietQuest / 1000) + 's，按钮白字下限=' + config.tealWhiteMin + '，总管对话窗口 y=' + config.points.acceptFixed[1] + '±' + config.acceptStrictY + ' 基准px，稳定性容差=' + config.tealStableTol + ' 基准px，过路弹窗=' + (config.passbyTap ? '点(我要回帮派)' : '不点'))
   notify('玄武堂 build ' + BUILD + ' 启动中…')
 
   const other = findOtherInstance()
   if (other) {
-    Log.e('已有另一个实例在跑（' + other + '），本实例退出，避免互相抢点击')
-    Log.status('重复启动，已退出')
-    notify('已有实例在跑，本实例退出')
-    sleep(2000)
-    Log.close()
-    exit()
+    // 只停同项目的旧实例（可能是卡在截图授权框里的僵尸引擎），不直接退出自己，
+    // 否则僵尸不清掉，用户点多少次运行都会被自己挡回去
+    Log.w('发现同项目旧实例 id=' + other.id + '（' + other.src + '），先停掉它再继续')
+    notify('发现旧实例，先停掉再继续')
+    let stopped = false
+    try {
+      other.engine.forceStop()
+      stopped = true
+    } catch (e0) {
+      Log.w('停掉旧实例失败：' + e0.message)
+    }
+    sleep(1500)
+    if (!stopped) {
+      Log.e('旧实例停不掉（' + other.src + '），本实例退出，避免互相抢点击')
+      Log.status('重复启动，已退出')
+      notify('旧实例停不掉，本实例退出')
+      sleep(2000)
+      Log.close()
+      exit()
+    }
   }
 
   // 无障碍没连上时 click() 会抛「无障碍服务未启动」，整轮全废（17:46 那次就是），

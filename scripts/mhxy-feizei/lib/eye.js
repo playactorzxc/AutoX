@@ -174,6 +174,55 @@ function greenRatio(region, stepBase, force) {
   return colorInkRatio(region, 'green', stepBase, force)
 }
 
+/**
+ * 区域内「白字」占比：三通道都 >= 200 的采样点比例。
+ * 与 darkInk 配合复核「战斗回合牌」——真战斗牌面是深色底 + 白字「第 N 回合」，
+ * 世界场景的暗色树影只有暗没有白字。采样步长与封妖同口径（基准 2px 换算到实机、至少 2）。
+ */
+function whiteInk(region, force) {
+  const r = toScreen(region)
+  const img = shot(!!force)
+  const stepX = Math.max(2, Math.round(2 * screen.sx))
+  const stepY = Math.max(2, Math.round(2 * screen.sy))
+  let sampled = 0
+  let white = 0
+  let y, x, c, rr, gg, bb
+  for (y = r[1]; y < r[1] + r[3]; y += stepY) {
+    for (x = r[0]; x < r[0] + r[2]; x += stepX) {
+      c = images.pixel(img, x, y)
+      rr = (c >> 16) & 0xff
+      gg = (c >> 8) & 0xff
+      bb = c & 0xff
+      sampled++
+      if (rr >= 200 && gg >= 200 && bb >= 200) white++
+    }
+  }
+  return sampled ? white / sampled : 0
+}
+
+/**
+ * 区域内「暗像素」占比：三通道和 <= maxSum 的采样点比例（默认 150）。
+ * 给战斗回合牌判据用（牌底实机三通道和约 129，白字和约 700，分得很开）。
+ */
+function darkInk(region, maxSum, force) {
+  const r = toScreen(region)
+  const img = shot(!!force)
+  const stepX = Math.max(2, Math.round(2 * screen.sx))
+  const stepY = Math.max(2, Math.round(2 * screen.sy))
+  const lim = (maxSum === undefined || maxSum === null) ? 150 : maxSum
+  let n = 0
+  let dark = 0
+  let y, x, c
+  for (y = r[1]; y < r[1] + r[3]; y += stepY) {
+    for (x = r[0]; x < r[0] + r[2]; x += stepX) {
+      c = images.pixel(img, x, y)
+      n++
+      if (((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff) <= lim) dark++
+    }
+  }
+  return n ? dark / n : 0
+}
+
 function release() {
   // 同样不 recycle：那是 ScreenCapturer 的缓存对象，丢引用即可
   frame = null
@@ -189,6 +238,8 @@ module.exports = {
   redRatio: redRatio,
   greenRatio: greenRatio,
   redBox: redBox,
+  whiteInk: whiteInk,
+  darkInk: darkInk,
   sx: sx,
   sy: sy,
   size: size,
